@@ -123,6 +123,9 @@ public:
     /// Finalise an operation through accruing the substate into the parent context.
     void accrueSubState( SubState& _parentContext );
 
+    /// EIP-2929: share the transaction-global access sets with this executive's child context.
+    void setAccessSets( std::shared_ptr< AccessSets > _sets ) { m_accessSets = std::move( _sets ); }
+
     /// Executes (or continues execution of) the VM.
     /// @returns false iff go() must be called again to finish the transaction.
     bool go( OnOpFunc const& _onOp = OnOpFunc() );
@@ -150,6 +153,9 @@ public:
     AlethExtVM const& extVM() const { return *m_ext; }
 
 private:
+    /// EIP-2929/EIP-2930: warm the accounts and storage keys that a transaction starts with.
+    void initAccessSets( EVMSchedule const& _schedule );
+
     /// @returns false iff go() must be called (and thus a VM execution in required).
     bool createWithAddressFromNonceAndSender( Address const& _sender, u256 const& _endowment,
         u256 const& _gasPrice, u256 const& _gas, bytesConstRef _init, Address const& _origin,
@@ -188,6 +194,13 @@ private:
     bool m_isCreation = false;
     Address m_newAddress;
     size_t m_savepoint = 0;
+
+    /// EIP-2929 accessed addresses and storage keys, shared by all frames of the transaction as in
+    /// Executive, so historic traces and calls charge the same warm/cold gas as live execution.
+    std::shared_ptr< AccessSets > m_accessSets = std::make_shared< AccessSets >();
+    /// Snapshot of access sets taken at savepoint; restored in revert() to roll back
+    /// any warmings that occurred inside this sub-call frame.
+    AccessSets m_accessSetsSnapshot;
 
 #ifdef BITE
     dev::u256 m_txnIndex = dev::u256( -1 );

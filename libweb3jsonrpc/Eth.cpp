@@ -1210,6 +1210,8 @@ string dev::rpc::exceptionToErrorMessage() {
         ret =
             "Transaction gas amount is less than the intrinsic gas amount for this transaction "
             "type.";
+    } catch ( InitcodeSizeExceeded const& ) {
+        ret = "Max initcode size exceeded.";
     } catch ( BlockGasLimitReached const& ) {
         ret = "Block gas limit reached.";
     } catch ( InvalidNonce const& ) {

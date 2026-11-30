@@ -2,6 +2,8 @@
 
 #include <libethcore/ChainOperationParams.h>
 
+#include <limits>
+
 using namespace dev::eth;
 
 ChainOperationParams SchainPatch::chainParams;
@@ -56,6 +58,8 @@ SchainPatchEnum getEnumForPatchName( const std::string& _patchName ) {
         return SchainPatchEnum::ContractCreationReadOnlyPatch;
     else if ( _patchName == "ParisForkPatch" )
         return SchainPatchEnum::ParisForkPatch;
+    else if ( _patchName == "ShanghaiForkPatch" )
+        return SchainPatchEnum::ShanghaiForkPatch;
 #ifdef BITE
     else if ( _patchName == "BITE2Patch" || _patchName == "Bite2Patch" )
         return SchainPatchEnum::Bite2Patch;
@@ -118,6 +122,8 @@ std::string getPatchNameForEnum( SchainPatchEnum _enumValue ) {
         return "ContractCreationReadOnlyPatch";
     case SchainPatchEnum::ParisForkPatch:
         return "ParisForkPatch";
+    case SchainPatchEnum::ShanghaiForkPatch:
+        return "ShanghaiForkPatch";
 #ifdef BITE
     case SchainPatchEnum::Bite2Patch:
         return "Bite2Patch";
@@ -213,6 +219,26 @@ EVMSchedule LondonForkPatch::makeSchedule( const EVMSchedule& _base ) {
 
     // EIP-3541: reject contracts starting with 0xEF
     ret.eip3541Mode = true;
+
+    return ret;
+}
+
+EVMSchedule ShanghaiForkPatch::makeSchedule( const EVMSchedule& _base ) {
+    EVMSchedule ret = _base;
+
+    // EIP-3855: PUSH0 opcode
+    ret.havePush0 = true;
+
+    // EIP-3651: COINBASE starts warm (takes effect where EIP-2929 access sets are in use)
+    ret.warmCoinbase = true;
+
+    // EIP-3860: MAX_INITCODE_SIZE = 2 * MAX_CODE_SIZE, INITCODE_WORD_COST = 2.
+    // maxCodeSize is SKALE's 64 KiB (see EIP158Schedule), so the limit is 131072 bytes.
+    // Schedules without a code size limit keep initcode unlimited instead of overflowing.
+    ret.maxInitcodeSize = ret.maxCodeSize <= std::numeric_limits< unsigned >::max() / 2 ?
+                              2 * ret.maxCodeSize :
+                              std::numeric_limits< unsigned >::max();
+    ret.initcodeWordGas = 2;
 
     return ret;
 }

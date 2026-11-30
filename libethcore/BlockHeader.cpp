@@ -137,14 +137,48 @@ void BlockHeader::streamRLPFields( RLPStream& _s ) const {
        << ( useTimestampHack ? ( m_number + 1 ) : m_timestamp ) << m_extraData;
 }
 
+// The seal of a block whose parent is post-Paris: prevRandao and nonce (see Ethash::verify).
+static const unsigned c_parisSealFields = 2;
+
+// Header layouts after the 13 basic fields (genesis never has extras):
+//   London:                             [seal,] baseFeePerGas
+//   London + Shanghai, with Paris seal: prevRandao, nonce, baseFeePerGas, withdrawalsRoot
+// The second is Ethereum's 17-field Shanghai header (EIP-4895). withdrawalsRoot depends on
+// baseFeePerGas preceding it and on the seal being there: Shanghai follows the block's own
+// timestamp while the Paris seal follows the parent's, so block 1 of a chain, or the block at a
+// shared Paris/Shanghai activation, can be past Shanghai with a pre-Paris parent. Such a header
+// keeps the London layout instead of becoming a 15-field one that matches nothing in Ethereum.
+// The seal fields of a Paris block are set when the header is created
+// (Ethash::populateFromParent), so the answer does not change while a block is being built.
+// streamRLP() and populate() must use this same rule.
+static bool headerHasWithdrawalsRoot( time_t _timestamp, int64_t _number, size_t _sealFields ) {
+    return _number > 0 && _sealFields == c_parisSealFields &&
+           LondonForkPatch::isEnabledWhen( _timestamp ) &&
+           ShanghaiForkPatch::isEnabledWhen( _timestamp );
+}
+
+bool BlockHeader::hasWithdrawalsRoot() const {
+    return headerHasWithdrawalsRoot(
+        static_cast< time_t >( timestamp() ), number(), sealFieldCount() );
+}
+
+h256 const& BlockHeader::withdrawalsRoot() const {
+    return EmptyTrie;
+}
+
 void BlockHeader::streamRLP( RLPStream& _s, IncludeSeal _i ) const {
     // Genesis (block 0) never carries baseFeePerGas in its RLP, even if its timestamp falls
     // inside the London-active range. This keeps the genesis hash stable across London
     // activation and matches the parser-side expectation in populate() below.
     const bool london = LondonForkPatch::isEnabledWhen( static_cast< time_t >( timestamp() ) );
     const bool writeBaseFee = london && number() > 0;
+    // m_seal is read without m_sealLock, as in the rest of this function: hash() calls it with
+    // m_hashLock held, and setSeal() takes the two locks in the opposite order.
+    const bool writeWithdrawalsRoot = headerHasWithdrawalsRoot(
+        static_cast< time_t >( timestamp() ), number(), m_seal.size() );
     if ( _i != OnlySeal ) {
         _s.appendList( BlockHeader::BasicFields + ( writeBaseFee ? 1 : 0 ) +
+                       ( writeWithdrawalsRoot ? 1 : 0 ) +
                        ( _i == WithoutSeal ? 0 : m_seal.size() ) );
         BlockHeader::streamRLPFields( _s );
     }
@@ -154,6 +188,8 @@ void BlockHeader::streamRLP( RLPStream& _s, IncludeSeal _i ) const {
     if ( _i != OnlySeal ) {
         if ( writeBaseFee )
             _s << m_baseFeePerGas;
+        if ( writeWithdrawalsRoot )
+            _s << withdrawalsRoot();
     }
 }
 
@@ -200,32 +236,54 @@ void BlockHeader::populate( RLP const& _header ) {
         m_extraData = _header[field = 12].toBytes();
         m_seal.clear();
         m_baseFeePerGas = 0;
-        const bool london = LondonForkPatch::isEnabledWhen( static_cast< time_t >( m_timestamp ) );
+        const time_t ownTimestamp = static_cast< time_t >( m_timestamp );
+        const bool london = LondonForkPatch::isEnabledWhen( ownTimestamp );
         // Genesis (block 0) never carries baseFeePerGas in its RLP regardless of London status.
-        // All subsequent London blocks written by streamRLP() always include it as the last field.
+        // All subsequent London blocks written by streamRLP() always include it after the seal.
         const bool expectBaseFee = london && m_number > 0;
         const unsigned totalItems = _header.itemCount();
-        // Non-genesis London headers carry baseFee as the last field after 0 or 2 seal fields
-        // (14 or 16 total); reject other counts to avoid misreading a seal field.
+        // Non-genesis London headers have 0 or 2 seal fields followed by baseFeePerGas (14 or 16
+        // items). Under Shanghai a header with the 2-field Paris seal also ends with
+        // withdrawalsRoot (EIP-4895, 17 items) while one without the seal stays at 14: see
+        // headerHasWithdrawalsRoot(). Reject other counts to avoid misreading a seal field.
+        bool expectWithdrawalsRoot = false;
         if ( expectBaseFee ) {
-            const unsigned emptySealShape = 13 + 0 + 1;     // 14
-            const unsigned twoFieldSealShape = 13 + 2 + 1;  // 16
+            const bool sealedHasWithdrawalsRoot =
+                headerHasWithdrawalsRoot( ownTimestamp, m_number, c_parisSealFields );
+            const unsigned emptySealShape = BasicFields + 0 + 1;
+            const unsigned twoFieldSealShape =
+                BasicFields + c_parisSealFields + 1 + ( sealedHasWithdrawalsRoot ? 1 : 0 );
             if ( totalItems != emptySealShape && totalItems != twoFieldSealShape ) {
                 BOOST_THROW_EXCEPTION(
                     InvalidBlockFormat()
-                    << errinfo_comment( "London block header has wrong field count "
-                                        "(expected 14 for empty seal or 16 for a 2-field seal, "
-                                        "including the trailing baseFeePerGas; it may be missing "
-                                        "or the seal length is wrong)" )
+                    << errinfo_comment(
+                           "London block header has wrong field count (expected " +
+                           std::to_string( emptySealShape ) + " for an empty seal or " +
+                           std::to_string( twoFieldSealShape ) +
+                           " for a 2-field seal, including the trailing baseFeePerGas" +
+                           ( sealedHasWithdrawalsRoot ?
+                                   " and, after a 2-field seal, withdrawalsRoot" :
+                                   "" ) +
+                           "; a field may be missing or the seal length is wrong)" )
                     << BadFieldError( 13, std::string( "<missing-or-misaligned>" ) ) );
             }
+            expectWithdrawalsRoot = sealedHasWithdrawalsRoot && totalItems == twoFieldSealShape;
         }
-        const unsigned sealEnd = expectBaseFee ? totalItems - 1 : totalItems;
+        const unsigned trailingFields =
+            ( expectBaseFee ? 1 : 0 ) + ( expectWithdrawalsRoot ? 1 : 0 );
+        const unsigned sealEnd = totalItems - trailingFields;
         for ( unsigned i = 13; i < sealEnd; ++i )
             m_seal.push_back( _header[i].data().toBytes() );
         if ( expectBaseFee ) {
             m_baseFeePerGas = _header[field = sealEnd].toInt< u256 >();
         }
+        // SKALE has no withdrawals, so the only valid root is the empty-list trie root. The value
+        // is not stored: streamRLP() re-emits EmptyTrie, so accepting anything else here would
+        // make the recomputed hash differ from the hash of the bytes that were decoded.
+        if ( expectWithdrawalsRoot &&
+             _header[field = sealEnd + 1].toHash< h256 >( RLP::VeryStrict ) != EmptyTrie )
+            BOOST_THROW_EXCEPTION( InvalidWithdrawalsRoot() << Hash256RequirementError( EmptyTrie,
+                                       _header[sealEnd + 1].toHash< h256 >( RLP::VeryStrict ) ) );
     } catch ( Exception const& _e ) {
         _e << errinfo_name( "invalid block header format" )
            << BadFieldError( field, toHex( _header[field].data().toBytes() ) );

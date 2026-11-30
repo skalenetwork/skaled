@@ -80,6 +80,9 @@ Json::Value toJson( dev::eth::BlockHeader const& _bi, SealEngineFace* _sealer ) 
         res["timestamp"] = toJS( _bi.timestamp() );
         // TODO: remove once JSONRPC spec is updated to use "author" over "miner".
         res["miner"] = toJS( _bi.author() );
+        // EIP-4895: Shanghai headers commit to the (always empty) withdrawals list
+        if ( _bi.hasWithdrawalsRoot() )
+            res["withdrawalsRoot"] = toJS( _bi.withdrawalsRoot() );
         if ( _sealer )
             for ( auto const& i : _sealer->jsInfo( _bi ) )
                 res[i.first] = i.second;
@@ -151,6 +154,8 @@ Json::Value toJson( dev::eth::BlockHeader const& _bi, BlockDetails const& _bd,
         for ( unsigned i = 0; i < _ts.size(); i++ )
             res["transactions"].append(
                 toJson( _ts[i], std::make_pair( _bi.hash(), i ), ( BlockNumber ) _bi.number() ) );
+        if ( _bi.hasWithdrawalsRoot() )
+            res["withdrawals"] = Json::Value( Json::arrayValue );
     }
     return res;
 }
@@ -170,6 +175,8 @@ Json::Value toJson( dev::eth::BlockHeader const& _bi, BlockDetails const& _bd,
         res["transactions"] = Json::Value( Json::arrayValue );
         for ( h256 const& t : _ts )
             res["transactions"].append( toJS( t ) );
+        if ( _bi.hasWithdrawalsRoot() )
+            res["withdrawals"] = Json::Value( Json::arrayValue );
     }
     return res;
 }

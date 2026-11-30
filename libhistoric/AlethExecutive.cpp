@@ -129,12 +129,67 @@ bool AlethExecutive::execute() {
         BOOST_THROW_EXCEPTION( OutOfGasIntrinsic() << errinfo_comment(
                                    "AlethExecutive::execute: transaction gas below intrinsic base "
                                    "gas" ) );
+
+    // EIP-2929 / EIP-2930: populate warm access sets before call()/create() so the snapshot
+    // taken inside call()/create() captures the initialized state. Mirrors Executive::execute.
+    EVMSchedule const schedule =
+        m_chainParams.makeEvmSchedule( m_envInfo.committedBlockTimestamp(), m_envInfo.number() );
+    if ( schedule.eip2929Mode ) {
+        if ( m_t.isCreation() ) {
+            m_newAddress =
+                right160( sha3( rlpList( m_t.sender(), m_s.getNonce( m_t.sender() ) ) ) );
+        }
+        initAccessSets( schedule );
+    }
+
     if ( m_t.isCreation() )
         return create( m_t.sender(), m_t.value(), m_effectiveGasPrice,
             m_t.gas() - ( u256 ) m_baseGasRequired, &dataToPassToEvm, m_t.sender() );
     else
         return call( receiverAddressToPassToEvm, m_t.sender(), m_t.value(), m_effectiveGasPrice,
             bytesConstRef( &dataToPassToEvm ), m_t.gas() - ( u256 ) m_baseGasRequired );
+}
+
+// Keep in sync with Executive::initAccessSets: historic gas must match live gas.
+void AlethExecutive::initAccessSets( EVMSchedule const& _schedule ) {
+    m_accessSets->accessedAddresses.insert( m_t.sender() );
+
+    // EIP-3651: the block author (COINBASE) starts warm
+    if ( _schedule.warmCoinbase )
+        m_accessSets->accessedAddresses.insert( m_envInfo.author() );
+    if ( !m_t.isCreation() ) {
+#ifdef BITE
+        m_accessSets->accessedAddresses.insert( m_t.decryptedTo() );
+#else
+        m_accessSets->accessedAddresses.insert( m_t.receiveAddress() );
+#endif
+    } else {
+        m_accessSets->accessedAddresses.insert( m_newAddress );
+    }
+
+    for ( auto const& addr : m_chainParams.precompiledAddresses() ) {
+        m_accessSets->accessedAddresses.insert( addr );
+    }
+
+    if ( m_t.txType() != TransactionType::Legacy ) {
+        for ( auto const& entryRaw : m_t.accessList() ) {
+            RLP const entry( entryRaw );
+            if ( !entry.isList() || entry.itemCount() != 2 )
+                continue;
+
+            Address addr = entry[0].toHash< Address >();
+            m_accessSets->accessedAddresses.insert( addr );
+
+            if ( entry[1].isList() ) {
+                for ( size_t i = 0; i < entry[1].itemCount(); ++i ) {
+                    // Storage keys are 32-byte hashes (not canonical integers),
+                    // so decode as h256 to avoid BadCast on leading zeros.
+                    u256 key = u256( entry[1][i].toHash< h256 >() );
+                    m_accessSets->accessedStorageKeys.insert( { addr, key } );
+                }
+            }
+        }
+    }
 }
 
 bool AlethExecutive::call( Address const& _receiveAddress, Address const& _senderAddress,
@@ -157,6 +212,7 @@ bool AlethExecutive::call(
     }
 
     m_savepoint = m_s.savepoint();
+    m_accessSetsSnapshot = *m_accessSets;
 
 
     if ( m_chainParams.isPrecompiled( _p.codeAddress, m_envInfo.number() ) ) {
@@ -216,6 +272,7 @@ bool AlethExecutive::call(
                 m_txnIndex
 #endif
             );
+            m_ext->accessSets = m_accessSets;
         }
     }
 
@@ -267,6 +324,7 @@ bool AlethExecutive::executeCreate( Address const& _sender, u256 const& _endowme
         m_s.incNonce( _sender );
 
     m_savepoint = m_s.savepoint();
+    m_accessSetsSnapshot = *m_accessSets;
 
     m_isCreation = true;
 
@@ -297,7 +355,7 @@ bool AlethExecutive::executeCreate( Address const& _sender, u256 const& _endowme
     m_s.clearStorage( m_newAddress );
 
     // Schedule _init execution if not empty.
-    if ( !_init.empty() )
+    if ( !_init.empty() ) {
         m_ext = make_shared< AlethExtVM >(
             m_s, m_envInfo, m_chainParams, m_newAddress, _sender, _origin, _endowment, _gasPrice,
             bytesConstRef(), _init, sha3( _init ), _version, m_depth, true, false
@@ -306,7 +364,8 @@ bool AlethExecutive::executeCreate( Address const& _sender, u256 const& _endowme
             m_txnIndex
 #endif
         );
-    else
+        m_ext->accessSets = m_accessSets;
+    } else
         // code stays empty, but we set the version
         m_s.setCode( m_newAddress, {}, _version );
 
@@ -484,4 +543,7 @@ void AlethExecutive::revert() {
     // Set result address to the null one.
     m_newAddress = {};
     m_s.rollback( m_savepoint );
+    // EIP-2929: restore the access sets to the state before this sub-call frame executed.
+    // Warmings added by opcodes inside this frame (SLOAD, CALL, etc.) are discarded.
+    *m_accessSets = m_accessSetsSnapshot;
 }

@@ -53,6 +53,7 @@ struct EVMSchedule {
     bool haveBaseFee = false;        // EIP-3198: BASEFEE opcode
     bool eip3529Mode = false;        // EIP-3529: reduced refunds
     bool eip3541Mode = false;        // EIP-3541: reject 0xEF contracts
+    bool warmCoinbase = false;       // EIP-3651: COINBASE address starts warm
     unsigned maxRefundQuotient = 2;  // EIP-3529: changes to 5 under London
     std::array< unsigned, 8 > tierStepGas;
     unsigned expGas = 10;
@@ -96,6 +97,10 @@ struct EVMSchedule {
     unsigned suicideGas = 0;
     unsigned blockhashGas = 20;
     unsigned maxCodeSize = unsigned( -1 );
+    // EIP-3860: size limit and per-32-byte-word gas for initcode (contract-creation transaction
+    // data and CREATE/CREATE2 input). Unlimited and free until Shanghai.
+    unsigned maxInitcodeSize = unsigned( -1 );
+    unsigned initcodeWordGas = 0;
 
 #ifdef BITE
     // set it to 21000 currently - same as txGas
