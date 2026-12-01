@@ -174,8 +174,8 @@ void BlockHeader::streamRLP( RLPStream& _s, IncludeSeal _i ) const {
     const bool writeBaseFee = london && number() > 0;
     // m_seal is read without m_sealLock, as in the rest of this function: hash() calls it with
     // m_hashLock held, and setSeal() takes the two locks in the opposite order.
-    const bool writeWithdrawalsRoot = headerHasWithdrawalsRoot(
-        static_cast< time_t >( timestamp() ), number(), m_seal.size() );
+    const bool writeWithdrawalsRoot =
+        headerHasWithdrawalsRoot( static_cast< time_t >( timestamp() ), number(), m_seal.size() );
     if ( _i != OnlySeal ) {
         _s.appendList( BlockHeader::BasicFields + ( writeBaseFee ? 1 : 0 ) +
                        ( writeWithdrawalsRoot ? 1 : 0 ) +
