@@ -30,6 +30,10 @@ void validateFieldNames(
 // Converts json value type to string
 std::string jsonTypeAsString( json_spirit::Value_type _type );
 
+// Returns _json with every "imaMainNet" string value replaced by "<hidden>", so the Main Net
+// (Ethereum) endpoint stays out of logs and RPC answers. Works on malformed JSON too.
+std::string redactMainNetUrl( std::string const& _json );
+
 enum class JsonFieldPresence { Required, Optional };
 using JsonTypeSet = std::set< json_spirit::Value_type >;
 using JsonFieldOptions = std::pair< JsonTypeSet, JsonFieldPresence >;

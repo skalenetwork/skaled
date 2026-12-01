@@ -8,6 +8,7 @@
 #include <jsonrpccpp/common/exception.h>
 #include <libdevcore/CommonIO.h>
 #include <libdevcore/CommonJS.h>
+#include <libdevcore/JsonUtils.h>
 #include <libethcore/CommonJS.h>
 #include <libethereum/Client.h>
 #include <skutils/eth_utils.h>
@@ -83,7 +84,7 @@ string Debug::debug_getArguments() {
 }
 
 string Debug::debug_getConfig() {
-    return m_eth.chainParams().getOriginalJson();
+    return redactMainNetUrl( m_eth.chainParams().getOriginalJson() );
 }
 
 string Debug::debug_getSchainName() {
