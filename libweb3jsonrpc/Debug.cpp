@@ -84,7 +84,7 @@ string Debug::debug_getArguments() {
 }
 
 string Debug::debug_getConfig() {
-    return redactMainNetUrl( m_eth.chainParams().getOriginalJson() );
+    return redactJsonFields( m_eth.chainParams().getOriginalJson(), c_secretConfigFields );
 }
 
 string Debug::debug_getSchainName() {

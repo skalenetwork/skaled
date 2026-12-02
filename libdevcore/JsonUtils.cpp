@@ -57,15 +57,39 @@ std::string dev::jsonTypeAsString( json_spirit::Value_type _type ) {
     }
 }
 
-std::string dev::redactMainNetUrl( std::string const& _json ) {
-    // "imaMainNet" : "<value>", where <value> may hold escapes and may be cut off by the end of
+std::string dev::redactJsonFields(
+    std::string const& _json, std::set< std::string > const& _fieldNames ) {
+    if ( _fieldNames.empty() )
+        return _json;
+    static std::regex const c_regexSpecialChar( R"([\\^$.|?*+()\[\]{}])" );
+    std::string keys;
+    for ( auto const& name : _fieldNames ) {
+        if ( !keys.empty() )
+            keys += '|';
+        keys += '"' + std::regex_replace( name, c_regexSpecialChar, R"(\$&)" ) + '"';
+    }
+    // "<field>" : "<value>", where <value> may hold escapes and may be cut off by the end of
     // a truncated file
-    static std::regex const c_imaMainNetValue( R"(("imaMainNet"\s*:\s*")(?:[^"\\]|\\.)*(?:"|$))" );
-    return std::regex_replace( _json, c_imaMainNetValue, "$1<hidden>\"" );
+    std::regex const valueStart( "(?:" + keys + R"()\s*:\s*")" );
+    std::string result;
+    auto pos = _json.cbegin();
+    std::smatch match;
+    while ( std::regex_search( pos, _json.cend(), match, valueStart ) ) {
+        result.append( pos, match[0].second ).append( "<hidden>\"" );
+        for ( pos = match[0].second; pos != _json.cend() && *pos != '"'; ++pos )
+            if ( *pos == '\\' && pos + 1 != _json.cend() )
+                ++pos;
+        if ( pos != _json.cend() )
+            ++pos;
+    }
+    return result.append( pos, _json.cend() );
 }
 
+std::set< std::string > const dev::c_secretConfigFields = { "imaMainNet" };
+
 static std::string configForLog( json_spirit::mObject const& _o ) {
-    return dev::redactMainNetUrl( json_spirit::write_string( ( json_spirit::mValue ) _o, true ) );
+    std::string const json = json_spirit::write_string( ( json_spirit::mValue ) _o, true );
+    return dev::redactJsonFields( json, dev::c_secretConfigFields );
 }
 
 void dev::requireJsonFields( json_spirit::mObject const& _o, std::string const& _config,

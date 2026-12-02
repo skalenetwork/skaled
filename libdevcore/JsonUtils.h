@@ -30,7 +30,10 @@ void validateFieldNames(
 // Converts json value type to string
 std::string jsonTypeAsString( json_spirit::Value_type _type );
 
-std::string redactMainNetUrl( std::string const& _json );
+std::string redactJsonFields(
+    std::string const& _json, std::set< std::string > const& _fieldNames );
+
+extern std::set< std::string > const c_secretConfigFields;
 
 enum class JsonFieldPresence { Required, Optional };
 using JsonTypeSet = std::set< json_spirit::Value_type >;

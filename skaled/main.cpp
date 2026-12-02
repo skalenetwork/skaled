@@ -1307,17 +1307,17 @@ int main( int argc, char** argv ) {
                 return EX_USAGE;
             } catch ( const json_spirit::Error_position& err ) {
                 BOOST_LOG( loggerError ) << "error in parsing config json:";
-                BOOST_LOG( loggerError ) << redactMainNetUrl( configJSON );
+                BOOST_LOG( loggerError ) << redactJsonFields( configJSON, c_secretConfigFields );
                 BOOST_LOG( loggerError ) << err.reason_ << " line " << err.line_;
                 return EX_CONFIG;
             } catch ( const std::exception& ex ) {
                 BOOST_LOG( loggerError ) << "provided configuration is incorrect";
-                BOOST_LOG( loggerError ) << redactMainNetUrl( configJSON );
+                BOOST_LOG( loggerError ) << redactJsonFields( configJSON, c_secretConfigFields );
                 BOOST_LOG( loggerError ) << nested_exception_what( ex );
                 return EX_CONFIG;
             } catch ( ... ) {
                 BOOST_LOG( loggerError ) << "provided configuration is incorrect";
-                BOOST_LOG( loggerError ) << redactMainNetUrl( configJSON );
+                BOOST_LOG( loggerError ) << redactJsonFields( configJSON, c_secretConfigFields );
                 return EX_CONFIG;
             }
         }
