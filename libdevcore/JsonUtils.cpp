@@ -64,12 +64,9 @@ std::string dev::redactMainNetUrl( std::string const& _json ) {
     return std::regex_replace( _json, c_imaMainNetValue, "$1<hidden>\"" );
 }
 
-namespace {
-// Pretty-prints a config object for an error log, without the Main Net endpoint
-std::string configForLog( json_spirit::mObject const& _o ) {
+static std::string configForLog( json_spirit::mObject const& _o ) {
     return dev::redactMainNetUrl( json_spirit::write_string( ( json_spirit::mValue ) _o, true ) );
 }
-}  // namespace
 
 void dev::requireJsonFields( json_spirit::mObject const& _o, std::string const& _config,
     std::map< std::string, JsonFieldOptions > const& _validationMap,

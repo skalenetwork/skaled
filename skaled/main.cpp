@@ -1333,7 +1333,6 @@ int main( int argc, char** argv ) {
             }
             skutils::json_config_file_accessor::g_strImaMainNetURL =
                 skutils::tools::trim_copy( vm["main-net-url"].as< string >() );
-            // never log the URL itself: Main Net endpoints may carry credentials
             if ( !g_configAccesssor->validateImaMainNetURL() ) {
                 BOOST_LOG( loggerError ) << "bad --main-net-url=<url> parameter value";
                 return EX_SOFTWARE;
@@ -2147,7 +2146,6 @@ int main( int argc, char** argv ) {
 
             std::string argv_string;
             {  // block
-                // debug_getArguments returns this, so it must not contain the Main Net URL
                 string mainNetUrl;
                 if ( vm.count( "main-net-url" ) )
                     mainNetUrl = vm["main-net-url"].as< string >();

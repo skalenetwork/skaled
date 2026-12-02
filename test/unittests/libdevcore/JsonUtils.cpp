@@ -16,10 +16,6 @@
     You should have received a copy of the GNU General Public License
     along with cpp-ethereum.  If not, see <http://www.gnu.org/licenses/>.
 */
-/** @file JsonUtils.cpp
- * @date 2026
- * Tests that the Main Net endpoint is hidden from config JSON before it is logged.
- */
 
 #include <libdevcore/JsonUtils.h>
 #include <test/tools/libtesteth/TestOutputHelper.h>
