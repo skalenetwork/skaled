@@ -71,7 +71,6 @@ DEV_SIMPLE_EXCEPTION( UncleParentNotInChain );
 DEV_SIMPLE_EXCEPTION( InvalidStateRoot );
 DEV_SIMPLE_EXCEPTION( InvalidGasUsed );
 DEV_SIMPLE_EXCEPTION( InvalidTransactionsRoot );
-DEV_SIMPLE_EXCEPTION( InvalidWithdrawalsRoot );
 DEV_SIMPLE_EXCEPTION( InvalidDifficulty );
 DEV_SIMPLE_EXCEPTION( InvalidGasLimit );
 DEV_SIMPLE_EXCEPTION( InvalidReceiptsStateRoot );

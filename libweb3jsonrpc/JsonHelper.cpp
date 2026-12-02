@@ -82,7 +82,7 @@ Json::Value toJson( dev::eth::BlockHeader const& _bi, SealEngineFace* _sealer ) 
         res["miner"] = toJS( _bi.author() );
         // EIP-4895: Shanghai headers commit to the (always empty) withdrawals list
         if ( _bi.hasWithdrawalsRoot() )
-            res["withdrawalsRoot"] = toJS( _bi.withdrawalsRoot() );
+            res["withdrawalsRoot"] = toJS( EmptyTrie );
         if ( _sealer )
             for ( auto const& i : _sealer->jsInfo( _bi ) )
                 res[i.first] = i.second;

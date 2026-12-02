@@ -127,6 +127,12 @@ size_t fieldCount( BlockHeader const& _header ) {
     return RLP( encoded ).itemCount();
 }
 
+// The block JSON that eth_getBlockBy* builds, for a block without transactions.
+Json::Value blockJson( BlockHeader const& _header ) {
+    return toJson(
+        _header, BlockDetails(), UncleHashes(), TransactionHashes(), nullptr, u256( 7 ) );
+}
+
 // Bytecode that runs CREATE or CREATE2 over _initcodeSize zero bytes of fresh memory (zero
 // initcode is STOP, deploying empty code) and returns the resulting address.
 bytes createCode( Instruction _create, unsigned _initcodeSize ) {
@@ -374,14 +380,14 @@ BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_FIXTURE_TEST_SUITE( ShanghaiForkHeaderTests, TestOutputHelperFixture )
 
-// EIP-4895: the header gains withdrawalsRoot after baseFeePerGas, Ethereum's 17-field layout.
-BOOST_AUTO_TEST_CASE( headerCarriesEmptyWithdrawalsRoot ) {
+// EIP-4895: a header with the Paris seal gains withdrawalsRoot after baseFeePerGas, Ethereum's
+// 17-field layout, and the block JSON reports the root and an empty withdrawals list.
+BOOST_AUTO_TEST_CASE( sealedHeaderCarriesEmptyWithdrawalsRoot ) {
     SchainPatchGuard guard;
     PatchableChainParams cp( genesisInfo( Network::ConstantinopleTest ) );
     activatePatches( cp, { SchainPatchEnum::LondonForkPatch, SchainPatchEnum::ShanghaiForkPatch } );
     BlockHeader const header = makeHeader( 100 );
     BOOST_REQUIRE( header.hasWithdrawalsRoot() );
-    BOOST_REQUIRE_EQUAL( header.withdrawalsRoot(), EmptyTrie );
 
     bytes const encoded = encode( header );
     RLP const rlp( encoded );
@@ -402,28 +408,49 @@ BOOST_AUTO_TEST_CASE( headerCarriesEmptyWithdrawalsRoot ) {
     BOOST_REQUIRE_EQUAL( decoded.prevRandao(), h256( 0xbeef ) );
     BOOST_REQUIRE_EQUAL( decoded.baseFeePerGas(), 7 );
     BOOST_REQUIRE( encode( decoded ) == encoded );
+
+    BOOST_REQUIRE_EQUAL( toJson( header )["withdrawalsRoot"].asString(), toJS( EmptyTrie ) );
+    Json::Value const block = blockJson( header );
+    BOOST_REQUIRE_EQUAL( block["withdrawalsRoot"].asString(), toJS( EmptyTrie ) );
+    BOOST_REQUIRE( block["withdrawals"].isArray() );
+    BOOST_REQUIRE_EQUAL( block["withdrawals"].size(), 0u );
 }
 
-BOOST_AUTO_TEST_CASE( headerLayoutFollowsActivation ) {
+// The field appears from the activation timestamp on, and only with the Paris seal. Shanghai
+// follows the block's own timestamp and the seal follows the parent's, so block 1 of a chain, or
+// the block at a shared Paris/Shanghai activation, is past Shanghai with a pre-Paris parent: it
+// keeps the London layout rather than a 15-field header that matches nothing in Ethereum.
+BOOST_AUTO_TEST_CASE( layoutFollowsActivationAndSeal ) {
     SchainPatchGuard guard;
     PatchableChainParams cp( genesisInfo( Network::ConstantinopleTest ) );
     cp.setPatchTimestamp( SchainPatchEnum::LondonForkPatch, 1 );
     cp.setPatchTimestamp( SchainPatchEnum::ShanghaiForkPatch, 100 );
     SchainPatch::init( cp );
 
-    // London only, before Shanghai activates: 16 fields
+    // With the seal: 16 fields before the activation timestamp, 17 from it on
     BlockHeader const london = makeHeader( 99 );
     BOOST_REQUIRE( !london.hasWithdrawalsRoot() );
     BOOST_REQUIRE_EQUAL( fieldCount( london ), 16u );
-
-    // From the activation timestamp on: 17 fields
+    BOOST_REQUIRE( !toJson( london ).isMember( "withdrawalsRoot" ) );
+    BOOST_REQUIRE( !blockJson( london ).isMember( "withdrawals" ) );
     BOOST_REQUIRE( makeHeader( 100 ).hasWithdrawalsRoot() );
     BOOST_REQUIRE_EQUAL( fieldCount( makeHeader( 100 ) ), 17u );
 
-    // Without the Paris seal the layout does not change at the activation timestamp: 14 fields
+    // Without the seal: 14 fields on both sides of it, and nothing in the JSON
     BOOST_REQUIRE_EQUAL( fieldCount( makeHeader( 99, false ) ), 14u );
-    BOOST_REQUIRE( !makeHeader( 100, false ).hasWithdrawalsRoot() );
-    BOOST_REQUIRE_EQUAL( fieldCount( makeHeader( 100, false ) ), 14u );
+    BlockHeader const unsealed = makeHeader( 100, false );
+    BOOST_REQUIRE( !unsealed.hasWithdrawalsRoot() );
+    bytes const encoded = encode( unsealed );
+    BOOST_REQUIRE_EQUAL( RLP( encoded ).itemCount(), 14u );
+    BOOST_REQUIRE_EQUAL( RLP( encoded )[13].toInt< u256 >(), 7 );
+    BOOST_REQUIRE_EQUAL( unsealed.hash(), sha3( encoded ) );
+    BlockHeader const decoded( encoded, HeaderData );
+    BOOST_REQUIRE( decoded == unsealed );
+    BOOST_REQUIRE_EQUAL( decoded.hash(), unsealed.hash() );
+    BOOST_REQUIRE( !decoded.hasWithdrawalsRoot() );
+    BOOST_REQUIRE( encode( decoded ) == encoded );
+    BOOST_REQUIRE( !toJson( unsealed ).isMember( "withdrawalsRoot" ) );
+    BOOST_REQUIRE( !blockJson( unsealed ).isMember( "withdrawals" ) );
 
     // Genesis never carries baseFeePerGas or withdrawalsRoot
     BlockHeader genesis = makeHeader( 100 );
@@ -432,94 +459,44 @@ BOOST_AUTO_TEST_CASE( headerLayoutFollowsActivation ) {
     BOOST_REQUIRE_EQUAL( fieldCount( genesis ), unsigned{ BlockHeader::BasicFields } + 2u );
 }
 
-// Shanghai follows the block's own timestamp and the Paris seal follows the parent's, so a block
-// can be past Shanghai with a pre-Paris parent: block 1 of a chain, or the block at a shared
-// Paris/Shanghai activation. It keeps the London layout rather than getting a 15-field header that
-// matches nothing in Ethereum.
-BOOST_AUTO_TEST_CASE( headerWithoutParisSealKeepsLondonLayout ) {
-    SchainPatchGuard guard;
-    PatchableChainParams cp( genesisInfo( Network::ConstantinopleTest ) );
-    activatePatches( cp, { SchainPatchEnum::LondonForkPatch, SchainPatchEnum::ShanghaiForkPatch } );
-    BlockHeader const header = makeHeader( 100, false );
-    BOOST_REQUIRE( !header.hasWithdrawalsRoot() );
-
-    bytes const encoded = encode( header );
-    RLP const rlp( encoded );
-    BOOST_REQUIRE_EQUAL( rlp.itemCount(), 14u );
-    BOOST_REQUIRE_EQUAL( rlp[13].toInt< u256 >(), 7 );
-    BOOST_REQUIRE_EQUAL( header.hash(), sha3( encoded ) );
-
-    BlockHeader const decoded( encoded, HeaderData );
-    BOOST_REQUIRE( decoded == header );
-    BOOST_REQUIRE_EQUAL( decoded.hash(), header.hash() );
-    BOOST_REQUIRE_EQUAL( decoded.baseFeePerGas(), 7 );
-    BOOST_REQUIRE( !decoded.hasWithdrawalsRoot() );
-    BOOST_REQUIRE( encode( decoded ) == encoded );
-
-    BOOST_REQUIRE( !toJson( header ).isMember( "withdrawalsRoot" ) );
-    BOOST_REQUIRE(
-        !toJson( header, BlockDetails(), UncleHashes(), TransactionHashes(), nullptr, u256( 7 ) )
-             .isMember( "withdrawals" ) );
-
-    // baseFeePerGas and withdrawalsRoot without the seal (15 fields) is not a valid header
-    RLPStream withoutSeal( rlp.itemCount() + 1 );
-    for ( size_t i = 0; i < rlp.itemCount(); ++i )
-        withoutSeal.appendRaw( rlp[i].data() );
-    withoutSeal << EmptyTrie;
-    BOOST_REQUIRE_THROW( BlockHeader( withoutSeal.out(), HeaderData ), InvalidBlockFormat );
-}
-
-// SKALE has no withdrawals, so any root other than the empty-list root is invalid.
-BOOST_AUTO_TEST_CASE( nonEmptyWithdrawalsRootIsRejected ) {
-    SchainPatchGuard guard;
-    PatchableChainParams cp( genesisInfo( Network::ConstantinopleTest ) );
-    activatePatches( cp, { SchainPatchEnum::LondonForkPatch, SchainPatchEnum::ShanghaiForkPatch } );
-    bytes const encoded = encode( makeHeader( 100 ) );
-    RLP const rlp( encoded );
-
-    RLPStream tampered( rlp.itemCount() );
-    for ( size_t i = 0; i + 1 < rlp.itemCount(); ++i )
-        tampered.appendRaw( rlp[i].data() );
-    tampered << h256( 1 );
-    BOOST_REQUIRE_THROW( BlockHeader( tampered.out(), HeaderData ), InvalidWithdrawalsRoot );
-}
-
-BOOST_AUTO_TEST_CASE( headerWithWrongFieldCountIsRejected ) {
+// SKALE has no withdrawals, so the only valid root is the empty-list one, and the field has to be
+// there exactly when the layout rule says so.
+BOOST_AUTO_TEST_CASE( malformedHeadersAreRejected ) {
     SchainPatchGuard guard;
     PatchableChainParams london( genesisInfo( Network::ConstantinopleTest ) );
     activatePatches( london, { SchainPatchEnum::LondonForkPatch } );
-    bytes const londonShaped = encode( makeHeader( 100 ) );
+    bytes const londonShaped = encode( makeHeader( 100 ) );  // 16 fields
 
     PatchableChainParams shanghai( genesisInfo( Network::ConstantinopleTest ) );
     activatePatches(
         shanghai, { SchainPatchEnum::LondonForkPatch, SchainPatchEnum::ShanghaiForkPatch } );
-    bytes const shanghaiShaped = encode( makeHeader( 100 ) );
-    BOOST_REQUIRE_THROW( BlockHeader( londonShaped, HeaderData ), InvalidBlockFormat );
+    bytes const shanghaiShaped = encode( makeHeader( 100 ) );         // 17 fields
+    bytes const unsealedShaped = encode( makeHeader( 100, false ) );  // 14 fields
 
+    // The header with its last _drop fields replaced by _last.
+    auto const withLastField = []( bytes const& _header, size_t _drop, h256 const& _last ) {
+        RLP const rlp( _header );
+        RLPStream out( rlp.itemCount() - _drop + 1 );
+        for ( size_t i = 0; i + _drop < rlp.itemCount(); ++i )
+            out.appendRaw( rlp[i].data() );
+        out << _last;
+        return bytes( out.out() );
+    };
+
+    // A root other than the empty-list one; the same bytes with the empty root are accepted
+    bytes const emptyRoot = withLastField( shanghaiShaped, 1, EmptyTrie );
+    bytes const otherRoot = withLastField( shanghaiShaped, 1, h256( 1 ) );
+    BOOST_REQUIRE_NO_THROW( BlockHeader( emptyRoot, HeaderData ) );
+    BOOST_REQUIRE_THROW( BlockHeader( otherRoot, HeaderData ), InvalidBlockFormat );
+    // A sealed header without withdrawalsRoot (16 fields)
+    BOOST_REQUIRE_THROW( BlockHeader( londonShaped, HeaderData ), InvalidBlockFormat );
+    // withdrawalsRoot without the seal (15 fields)
+    bytes const rootWithoutSeal = withLastField( unsealedShaped, 0, EmptyTrie );
+    BOOST_REQUIRE_THROW( BlockHeader( rootWithoutSeal, HeaderData ), InvalidBlockFormat );
+
+    // withdrawalsRoot before Shanghai (17 fields)
     SchainPatch::init( london );
     BOOST_REQUIRE_THROW( BlockHeader( shanghaiShaped, HeaderData ), InvalidBlockFormat );
-}
-
-BOOST_AUTO_TEST_CASE( blockJsonHasEmptyWithdrawals ) {
-    SchainPatchGuard guard;
-    PatchableChainParams cp( genesisInfo( Network::ConstantinopleTest ) );
-    cp.setPatchTimestamp( SchainPatchEnum::LondonForkPatch, 1 );
-    cp.setPatchTimestamp( SchainPatchEnum::ShanghaiForkPatch, 100 );
-    SchainPatch::init( cp );
-
-    BlockHeader const shanghai = makeHeader( 100 );
-    BOOST_REQUIRE_EQUAL( toJson( shanghai )["withdrawalsRoot"].asString(), toJS( EmptyTrie ) );
-    Json::Value const block =
-        toJson( shanghai, BlockDetails(), UncleHashes(), TransactionHashes(), nullptr, u256( 7 ) );
-    BOOST_REQUIRE( block["withdrawals"].isArray() );
-    BOOST_REQUIRE_EQUAL( block["withdrawals"].size(), 0u );
-    BOOST_REQUIRE_EQUAL( block["withdrawalsRoot"].asString(), toJS( EmptyTrie ) );
-
-    BlockHeader const london = makeHeader( 99 );
-    BOOST_REQUIRE( !toJson( london ).isMember( "withdrawalsRoot" ) );
-    BOOST_REQUIRE(
-        !toJson( london, BlockDetails(), UncleHashes(), TransactionHashes(), nullptr, u256( 7 ) )
-             .isMember( "withdrawals" ) );
 }
 
 BOOST_AUTO_TEST_SUITE_END()
