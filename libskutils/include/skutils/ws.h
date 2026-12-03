@@ -22,7 +22,12 @@
 #include <skutils/multithreading.h>
 
 #include <libwebsockets.h>
+
 #include <lws_config.h>
+#if ( defined LWS_ROLE_H2 )
+#error "libwebsockets must be built with -DLWS_WITH_HTTP2=OFF (see deps/build.sh)"
+#endif  // (defined LWS_ROLE_H2)
+
 #if ( !defined __skutils_WS_OFFER_DETAILED_NLWS_CONFIGURATION_OPTIONS__ )
 #define __skutils_WS_OFFER_DETAILED_NLWS_CONFIGURATION_OPTIONS__ 1
 #endif
