@@ -140,12 +140,10 @@ void BlockHeader::streamRLPFields( RLPStream& _s ) const {
 // The seal of a block whose parent is post-Paris: prevRandao and nonce (see Ethash::verify).
 static const unsigned c_parisSealFields = 2;
 
-// EIP-4895: a non-genesis header ends with withdrawalsRoot, after baseFeePerGas, when London and
-// Shanghai are active at its timestamp and it carries the Paris seal. That is Ethereum's 17-field
-// Shanghai header. A block past Shanghai whose parent is pre-Paris (block 1 of a chain, or the
-// block at a shared Paris/Shanghai activation) has no seal and keeps the London layout. The seal
-// is set when the header is created (Ethash::populateFromParent), so the answer is stable while
-// a block is built. streamRLP() and populate() must use this same rule.
+// EIP-4895: whether a header ends with withdrawalsRoot, which gives Ethereum's 17-field Shanghai
+// layout. A block past Shanghai with a pre-Paris parent (block 1, or the block at a shared
+// Paris/Shanghai activation) has no seal and keeps the London layout. The seal is set when the
+// header is created, so the answer does not change while a block is built.
 static bool headerHasWithdrawalsRoot( time_t _timestamp, int64_t _number, size_t _sealFields ) {
     return _number > 0 && _sealFields == c_parisSealFields &&
            LondonForkPatch::isEnabledWhen( _timestamp ) &&
@@ -233,9 +231,8 @@ void BlockHeader::populate( RLP const& _header ) {
         // All subsequent London blocks written by streamRLP() always include it after the seal.
         const bool expectBaseFee = london && m_number > 0;
         const unsigned totalItems = _header.itemCount();
-        // Non-genesis London headers have 0 or 2 seal fields followed by baseFeePerGas: 14 or 16
-        // items, or 17 when the sealed header also ends with withdrawalsRoot (see
-        // headerHasWithdrawalsRoot()). Reject other counts to avoid misreading a seal field.
+        // Non-genesis London headers have 14 items (no seal), 16 (2-field seal) or 17 (seal and
+        // withdrawalsRoot). Reject other counts to avoid misreading a seal field.
         bool expectWithdrawalsRoot = false;
         if ( expectBaseFee ) {
             const bool sealedHasWithdrawalsRoot =
@@ -262,9 +259,8 @@ void BlockHeader::populate( RLP const& _header ) {
         if ( expectBaseFee ) {
             m_baseFeePerGas = _header[field = sealEnd].toInt< u256 >();
         }
-        // SKALE has no withdrawals, so the only valid root is the empty-list trie root. The value
-        // is not stored: streamRLP() re-emits EmptyTrie, so accepting anything else here would
-        // make the recomputed hash differ from the hash of the bytes that were decoded.
+        // The root is not stored: streamRLP() always writes EmptyTrie, so accepting any other
+        // value here would change the header's hash when it is re-encoded.
         if ( expectWithdrawalsRoot &&
              _header[field = sealEnd + 1].toHash< h256 >( RLP::VeryStrict ) != EmptyTrie )
             BOOST_THROW_EXCEPTION( InvalidBlockFormat() << errinfo_comment(

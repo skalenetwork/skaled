@@ -195,8 +195,7 @@ private:
     Address m_newAddress;
     size_t m_savepoint = 0;
 
-    /// EIP-2929 accessed addresses and storage keys, shared by all frames of the transaction as in
-    /// Executive, so historic traces and calls charge the same warm/cold gas as live execution.
+    /// EIP-2929 access sets, shared by all frames of the transaction as in Executive.
     std::shared_ptr< AccessSets > m_accessSets = std::make_shared< AccessSets >();
     /// Snapshot of access sets taken at savepoint; restored in revert() to roll back
     /// any warmings that occurred inside this sub-call frame.

@@ -207,9 +207,7 @@ public:
         m_baseFeePerGas = _v;
         noteDirty();
     }
-    /// EIP-4895: true for non-genesis headers that have the Paris seal and are created while London
-    /// and Shanghai are active. They carry withdrawalsRoot right after baseFeePerGas; SKALE has no
-    /// withdrawals, so its value is always EmptyTrie.
+    /// EIP-4895: whether this header ends with withdrawalsRoot (always EmptyTrie on SKALE).
     bool hasWithdrawalsRoot() const;
     template < class T >
     T seal( unsigned _offset = 0 ) const {

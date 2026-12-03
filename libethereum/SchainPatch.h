@@ -228,19 +228,11 @@ DEFINE_SIMPLE_PATCH( ContractCreationReadOnlyPatch );
 DEFINE_SIMPLE_PATCH( ParisForkPatch );
 
 /*
- * Shanghai fork:
- * - EIP-3651: the block author (COINBASE) starts warm in every transaction's access set.
- * - EIP-3855: PUSH0 (also enabled on its own by PushZeroPatch).
- * - EIP-3860: initcode is metered (2 gas per 32-byte word) and capped at
- *   2 * maxCodeSize = 131072 bytes. The EIP says 2 * 24576 = 49152; SKALE keeps the EIP's 2x ratio
- *   against its own 64 KiB code size limit so contracts that were deployable stay deployable.
- * - EIP-4895: SKALE has no beacon chain, so the withdrawals list is always empty. Headers with the
- *   Paris seal carry withdrawalsRoot = EmptyTrie (Ethereum's 17-field layout); any other value is
- *   rejected. Withdrawal balances are never credited: that would be an unbacked mint.
- * - EIP-6049 only deprecates SELFDESTRUCT in documentation; it changes no behavior.
- * EVM rules follow the committed (parent) block timestamp, like other EVM patches; the header
- * field follows the block's own timestamp, like LondonForkPatch's baseFeePerGas, and needs the
- * Paris seal: a block with a pre-Paris parent keeps the London layout (see BlockHeader.cpp).
+ * Shanghai fork: EIP-3651 warm COINBASE, EIP-3855 PUSH0, EIP-3860 initcode metering and limit
+ * (2 * maxCodeSize: 131072 bytes on SKALE, not 49152) and EIP-4895 withdrawalsRoot, which is
+ * always EmptyTrie because SKALE has no withdrawals. EVM rules follow the parent block's
+ * timestamp like other EVM patches; the header field follows the block's own timestamp and needs
+ * the Paris seal (see headerHasWithdrawalsRoot() in BlockHeader.cpp).
  */
 DEFINE_EVM_PATCH( ShanghaiForkPatch );
 

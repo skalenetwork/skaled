@@ -79,10 +79,8 @@ emptyBlockIntervalMs              = 2000
 # --------------------------------------------------------------------------
 [hardfork_compat.patches]
 parisForkPatchTimestamp = "now+90s"
-# Shanghai activates in the same window, so the archive sync replay below also
-# checks the withdrawalsRoot header switch and Shanghai EVM rules. Like Paris it
-# is injected only at upgrade time: older binaries refuse to start with a
-# *PatchTimestamp key they do not know.
+# Shanghai activates with Paris, so the sync replay below crosses that switch
+# too. An older binary refuses to start with an unknown *PatchTimestamp key.
 shanghaiForkPatchTimestamp = "now+90s"
 
 # --------------------------------------------------------------------------

@@ -153,8 +153,7 @@ void AlethExtVM::setStore( u256 _n, u256 _v ) {
 CreateResult AlethExtVM::create( u256 _endowment, u256& io_gas, bytesConstRef _code,
     Instruction _op, u256 _salt, OnOpFunc const& _onOp ) {
     if ( evmSchedule().eip2929Mode ) {
-        // EIP-2929: the new contract's address is warm from here on, even if the creation fails,
-        // as in ExtVM::create.
+        // EIP-2929: the new address stays warm even if the creation fails, as in ExtVM::create
         Address const createdAddress =
             _op == Instruction::CREATE ?
                 right160( sha3( rlpList( myAddress, m_s.getNonce( myAddress ) ) ) ) :

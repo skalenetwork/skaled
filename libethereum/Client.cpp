@@ -324,10 +324,8 @@ void Client::init( WithExisting _forceAction, u256 _networkId ) {
     if ( _forceAction == WithExisting::Rescue )
         bc().rescue( m_state );
 
-    // The layout of a stored block header depends on the fork patch timestamps (London adds
-    // baseFeePerGas, Shanghai adds withdrawalsRoot), so load them before the first stored header
-    // is decoded below. FAIR builds pre-enable London but take Shanghai from the config: without
-    // this a restarted FAIR node would reject its own Shanghai headers.
+    // Load the fork patch timestamps before the first stored header is decoded below: the header
+    // layout depends on them (London adds baseFeePerGas, Shanghai adds withdrawalsRoot).
     SchainPatch::init( chainParams() );
 
     m_gp->update( bc() );

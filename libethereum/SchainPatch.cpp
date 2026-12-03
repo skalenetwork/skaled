@@ -232,9 +232,8 @@ EVMSchedule ShanghaiForkPatch::makeSchedule( const EVMSchedule& _base ) {
     // EIP-3651: COINBASE starts warm (takes effect where EIP-2929 access sets are in use)
     ret.warmCoinbase = true;
 
-    // EIP-3860: MAX_INITCODE_SIZE = 2 * MAX_CODE_SIZE, INITCODE_WORD_COST = 2.
-    // maxCodeSize is SKALE's 64 KiB (see EIP158Schedule), so the limit is 131072 bytes.
-    // Schedules without a code size limit keep initcode unlimited instead of overflowing.
+    // EIP-3860: MAX_INITCODE_SIZE = 2 * MAX_CODE_SIZE, INITCODE_WORD_COST = 2. Schedules without
+    // a code size limit keep initcode unlimited instead of overflowing.
     ret.maxInitcodeSize = ret.maxCodeSize <= std::numeric_limits< unsigned >::max() / 2 ?
                               2 * ret.maxCodeSize :
                               std::numeric_limits< unsigned >::max();

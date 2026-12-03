@@ -416,10 +416,8 @@ BOOST_AUTO_TEST_CASE( sealedHeaderCarriesEmptyWithdrawalsRoot ) {
     BOOST_REQUIRE_EQUAL( block["withdrawals"].size(), 0u );
 }
 
-// The field appears from the activation timestamp on, and only with the Paris seal. Shanghai
-// follows the block's own timestamp and the seal follows the parent's, so block 1 of a chain, or
-// the block at a shared Paris/Shanghai activation, is past Shanghai with a pre-Paris parent: it
-// keeps the London layout rather than a 15-field header that matches nothing in Ethereum.
+// The field appears from the activation timestamp on, and only with the Paris seal: a block past
+// Shanghai with a pre-Paris parent keeps the London layout (see BlockHeader.cpp).
 BOOST_AUTO_TEST_CASE( layoutFollowsActivationAndSeal ) {
     SchainPatchGuard guard;
     PatchableChainParams cp( genesisInfo( Network::ConstantinopleTest ) );
