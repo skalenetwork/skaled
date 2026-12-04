@@ -140,10 +140,8 @@ void BlockHeader::streamRLPFields( RLPStream& _s ) const {
 // The seal of a block whose parent is post-Paris: prevRandao and nonce (see Ethash::verify).
 static const unsigned c_parisSealFields = 2;
 
-// EIP-4895: whether a header ends with withdrawalsRoot, which gives Ethereum's 17-field Shanghai
-// layout. A block past Shanghai with a pre-Paris parent (block 1, or the block at a shared
-// Paris/Shanghai activation) has no seal and keeps the London layout. The seal is set when the
-// header is created, so the answer does not change while a block is built.
+// EIP-4895: only a header with the Paris seal ends with withdrawalsRoot, which gives Ethereum's
+// 17-field Shanghai layout. A block past Shanghai with a pre-Paris parent keeps the London layout.
 static bool headerHasWithdrawalsRoot( time_t _timestamp, int64_t _number, size_t _sealFields ) {
     return _number > 0 && _sealFields == c_parisSealFields &&
            LondonForkPatch::isEnabledWhen( _timestamp ) &&
@@ -161,8 +159,7 @@ void BlockHeader::streamRLP( RLPStream& _s, IncludeSeal _i ) const {
     // activation and matches the parser-side expectation in populate() below.
     const bool london = LondonForkPatch::isEnabledWhen( static_cast< time_t >( timestamp() ) );
     const bool writeBaseFee = london && number() > 0;
-    // m_seal is read without m_sealLock, as in the rest of this function: hash() calls it with
-    // m_hashLock held, and setSeal() takes the two locks in the opposite order.
+    // No m_sealLock: hash() holds m_hashLock here, and setSeal() takes them in the opposite order.
     const bool writeWithdrawalsRoot =
         headerHasWithdrawalsRoot( static_cast< time_t >( timestamp() ), number(), m_seal.size() );
     if ( _i != OnlySeal ) {
