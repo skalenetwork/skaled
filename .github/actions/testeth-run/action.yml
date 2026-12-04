@@ -52,6 +52,7 @@ runs:
           StateUnitTests libethereum TransactionQueueSuite LegacyVMSuite
           SnapshotSigningTestSuite SkUtils BlockChainTestSuite TestHelperSuite LevelDBHashBase
           memDB OverlayDBTests AccountHolderTest ClientTests JsonRpcSuite SingleConsensusTests ConsensusTests
+          ShanghaiForkTests ShanghaiForkVMTests ShanghaiForkHeaderTests ClientRestartSuite
         )
 
         if [[ "${{ inputs.bite2_suites }}" == "true" ]]; then

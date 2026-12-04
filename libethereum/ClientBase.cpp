@@ -185,6 +185,8 @@ std::pair< u256, ExecutionResult > ClientBase::estimateGas( Address const& _from
         return make_pair( upperBound,
             estimateGasStep( upperBound, latest, pending, _from, _dest, _value, gasPrice, _data )
                 .second );
+    } catch ( InitcodeSizeExceeded const& ) {
+        throw;
     } catch ( ... ) {
         // TODO: Some sort of notification of failure.
         return make_pair( u256(), ExecutionResult() );

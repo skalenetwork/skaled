@@ -324,6 +324,10 @@ void Client::init( WithExisting _forceAction, u256 _networkId ) {
     if ( _forceAction == WithExisting::Rescue )
         bc().rescue( m_state );
 
+    // Load the fork patch timestamps before the first stored header is decoded below: the header
+    // layout depends on them (London adds baseFeePerGas, Shanghai adds withdrawalsRoot).
+    SchainPatch::init( chainParams() );
+
     m_gp->update( bc() );
 
     if ( m_dbPath.size() )
@@ -347,7 +351,6 @@ void Client::init( WithExisting _forceAction, u256 _networkId ) {
 
     m_state.createReadOnlyStateDBSnap( number() );
 
-    SchainPatch::init( chainParams() );
     SchainPatch::useLatestBlockTimestamp( blockChain().info().timestamp() );
     TotalStorageUsedPatch::init( this );
     // HACK Needed to set env var for consensus

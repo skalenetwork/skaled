@@ -1,0 +1,20 @@
+diff --git a/packages/testing/src/execution_testing/forks/forks/eips/shanghai/eip_3860.py b/packages/testing/src/execution_testing/forks/forks/eips/shanghai/eip_3860.py
+index 128c162cc..80be34b89 100644
+--- a/packages/testing/src/execution_testing/forks/forks/eips/shanghai/eip_3860.py
++++ b/packages/testing/src/execution_testing/forks/forks/eips/shanghai/eip_3860.py
+@@ -18,8 +18,13 @@ class EIP3860(BaseFork):
+ 
+     @classmethod
+     def max_initcode_size(cls) -> int:
+-        """Initcode size is limited."""
+-        return 0xC000
++        """
++        Return the initcode size limit.
++
++        skaled keeps the 2 * MAX_CODE_SIZE ratio of EIP-3860 against its own
++        64 KiB code size limit, so the limit is 0x20000 instead of 0xC000.
++        """
++        return 0x20000
+ 
+     @classmethod
+     def _calculate_create_gas(
