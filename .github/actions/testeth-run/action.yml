@@ -1,5 +1,5 @@
 name: testeth-run
-description: Run testeth (full suites or historic JsonRpcSuite) with marker files and optional verbosity rerun
+description: Run testeth (full suites or historic suites) with marker files and optional verbosity rerun
 inputs:
   build_dir:
     required: true
@@ -35,11 +35,14 @@ runs:
             sudo rm -rf /tmp/tests/*
           fi
 
-          if [[ "${{ inputs.verbosity }}" == "1" ]]; then
-            run_testeth -t JsonRpcSuite -- --express && touch /tmp/tests/JsonRpcSuitePassed || true
-          else
-            ls /tmp/tests/JsonRpcSuitePassed 2>/dev/null || run_testeth -t JsonRpcSuite -- --express --verbosity 4
-          fi
+          HISTORIC_SUITES=(JsonRpcSuite HistoricAccessSetsTests)
+          for s in "${HISTORIC_SUITES[@]}"; do
+            if [[ "${{ inputs.verbosity }}" == "1" ]]; then
+              run_testeth -t "$s" -- --express && touch "/tmp/tests/${s}Passed" || true
+            else
+              ls "/tmp/tests/${s}Passed" 2>/dev/null || run_testeth -t "$s" -- --express --verbosity 4
+            fi
+          done
           exit 0
         fi
 
