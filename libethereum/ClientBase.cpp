@@ -185,6 +185,9 @@ std::pair< u256, ExecutionResult > ClientBase::estimateGas( Address const& _from
         return make_pair( upperBound,
             estimateGasStep( upperBound, latest, pending, _from, _dest, _value, gasPrice, _data )
                 .second );
+    } catch ( InitcodeSizeExceeded const& ) {
+        // EIP-3860: no gas limit makes this creation valid, so there is nothing to estimate
+        throw;
     } catch ( ... ) {
         // TODO: Some sort of notification of failure.
         return make_pair( u256(), ExecutionResult() );
