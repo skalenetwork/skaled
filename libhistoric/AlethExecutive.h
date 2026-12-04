@@ -154,7 +154,7 @@ public:
 
 private:
     /// EIP-2929/EIP-2930: warm the accounts and storage keys that a transaction starts with.
-    void initAccessSets();
+    void initAccessSets( EVMSchedule const& _schedule );
 
     /// @returns false iff go() must be called (and thus a VM execution in required).
     bool createWithAddressFromNonceAndSender( Address const& _sender, u256 const& _endowment,

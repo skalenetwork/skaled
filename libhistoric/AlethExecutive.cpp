@@ -139,7 +139,7 @@ bool AlethExecutive::execute() {
             m_newAddress =
                 right160( sha3( rlpList( m_t.sender(), m_s.getNonce( m_t.sender() ) ) ) );
         }
-        initAccessSets();
+        initAccessSets( schedule );
     }
 
     if ( m_t.isCreation() )
@@ -151,8 +151,12 @@ bool AlethExecutive::execute() {
 }
 
 // Keep in sync with Executive::initAccessSets: historic gas must match live gas.
-void AlethExecutive::initAccessSets() {
+void AlethExecutive::initAccessSets( EVMSchedule const& _schedule ) {
     m_accessSets->accessedAddresses.insert( m_t.sender() );
+
+    // EIP-3651: the block author (COINBASE) starts warm
+    if ( _schedule.warmCoinbase )
+        m_accessSets->accessedAddresses.insert( m_envInfo.author() );
     if ( !m_t.isCreation() ) {
 #ifdef BITE
         m_accessSets->accessedAddresses.insert( m_t.decryptedTo() );

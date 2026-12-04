@@ -380,6 +380,17 @@ BOOST_AUTO_TEST_CASE( creationTransactionStartsWithNewAddressWarm ) {
     checkHistoricMatchesLive( creationTransaction( initcode ), { c_warm, c_warm, c_coldAccount } );
 }
 
+// EIP-3651: COINBASE starts warm from Shanghai on.
+BOOST_AUTO_TEST_CASE( coinbaseStartsWarmFromShanghai ) {
+    Address const contract = KeyPair::create().address();
+    setCode( contract, Assembler().op( Instruction::COINBASE ).balance().code() );
+
+    checkHistoricMatchesLive( callTransaction( contract ), { c_coldAccount } );
+
+    activate( SchainPatchEnum::ShanghaiForkPatch );
+    checkHistoricMatchesLive( callTransaction( contract ), { c_warm } );
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 #endif  // HISTORIC_STATE
