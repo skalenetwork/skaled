@@ -580,9 +580,6 @@ struct JsonRpcFixture : public TestOutputHelperFixture {
         chainParams->sChain.multiTransactionMode = _mtmEnabled;
         chainParams->nodeInfo.syncNode = _isSyncNode;
 
-        auto monitor = make_shared< InstanceMonitor >( "test" );
-
-
         const std::string& dataDir = _dataDirOverride.empty() ? tempDir.path() : _dataDirOverride;
         setenv( "DATA_DIR", dataDir.c_str(), 1 );
         std::shared_ptr< SnapshotManager > snapshotManager;
@@ -591,8 +588,7 @@ struct JsonRpcFixture : public TestOutputHelperFixture {
                 std::make_shared< SnapshotManager >( chainParams, dataDir, std::string() );
         }
         client.reset( new eth::ClientTest( chainParams, ( int ) chainParams->getNetworkId(),
-            shared_ptr< GasPricer >(), snapshotManager, monitor, dataDir,
-            WithExisting::Kill ) );
+            shared_ptr< GasPricer >(), snapshotManager, dataDir, WithExisting::Kill ) );
 
         if ( !_generation2 )
             client->setAuthor( coinbase.address() );
@@ -4366,12 +4362,16 @@ BOOST_AUTO_TEST_CASE( storage_limit_reverted ) {
     BOOST_REQUIRE( receipt["status"] == string( "0x1" ) );
 }
 
-BOOST_AUTO_TEST_CASE( setSchainExitTime ) {
+BOOST_AUTO_TEST_CASE( setSchainExitTime_methodNotFound ) {
     JsonRpcFixture fixture;
-    Json::Value requestJson;
-    requestJson["finishTime"] = 100;
-    BOOST_REQUIRE_THROW(
-        fixture.rpcClient->setSchainExitTime( requestJson ), jsonrpc::JsonRpcException );
+    Json::Value finishTime;
+    finishTime["finishTime"] = 100;
+    Json::Value params;
+    params.append( finishTime );
+    BOOST_CHECK_EXCEPTION( fixture.rpcClient->CallMethod( "setSchainExitTime", params ),
+        jsonrpc::JsonRpcException, []( const jsonrpc::JsonRpcException& ex ) {
+            return ex.GetCode() == jsonrpc::Errors::ERROR_RPC_METHOD_NOT_FOUND;
+        } );
 }
 
 #ifndef FAIR
@@ -9166,5 +9166,15 @@ BOOST_AUTO_TEST_CASE( test_exceptions ) {
 #endif
 
 BOOST_AUTO_TEST_SUITE_END()
+
+BOOST_AUTO_TEST_SUITE_END()
+
+BOOST_AUTO_TEST_SUITE( SkaleRelayWSSuite )
+
+BOOST_AUTO_TEST_CASE( refuses_address_of_no_interface ) {
+    // 192.0.2.1 is on no interface, and lws would listen on all of them
+    SkaleRelayWS server( 4, "192.0.2.1", "ws", 0, e_server_mode_t::esm_standard );
+    BOOST_REQUIRE( !server.start( nullptr ) );
+}
 
 BOOST_AUTO_TEST_SUITE_END()
