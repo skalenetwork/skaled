@@ -228,6 +228,10 @@ jobs:
           run_test ClientTests 
           run_test SingleConsensusTests
           run_test ConsensusTests
+          run_test ShanghaiForkTests
+          run_test ShanghaiForkVMTests
+          run_test ShanghaiForkHeaderTests
+          run_test ClientRestartSuite
           # Run without '--all' to skip tests that require sudo for btrfs setup
           ./testeth -t 'JsonRpcSuite' -- --verbosity 4
           sudo NO_ULIMIT_CHECK=1 NO_NTP_CHECK=1 ./testeth -t BtrfsTestSuite -- --all --verbosity 4
@@ -267,7 +271,7 @@ jobs:
           cd build_historic/test
           export NO_NTP_CHECK=1
           export NO_ULIMIT_CHECK=1
-          ./testeth -t 'JsonRpcSuite' -t '!@btrfs' -- --all --verbosity 4
+          ./testeth -t 'JsonRpcSuite' -t 'HistoricAccessSetsTests' -t '!@btrfs' -- --all --verbosity 4
         continue-on-error: true
       - name: Update PR Status
         uses: actions/github-script@v6

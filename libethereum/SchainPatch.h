@@ -227,6 +227,15 @@ DEFINE_SIMPLE_PATCH( ContractCreationReadOnlyPatch );
  */
 DEFINE_SIMPLE_PATCH( ParisForkPatch );
 
+/*
+ * Shanghai fork: EIP-3651 warm COINBASE, EIP-3855 PUSH0, EIP-3860 initcode metering and limit
+ * (2 * maxCodeSize: 131072 bytes on SKALE, not 49152) and EIP-4895 withdrawalsRoot, which is
+ * always EmptyTrie because SKALE has no withdrawals. EVM rules follow the parent block's
+ * timestamp like other EVM patches; the header field follows the block's own timestamp and needs
+ * the Paris seal (see headerHasWithdrawalsRoot() in BlockHeader.cpp).
+ */
+DEFINE_EVM_PATCH( ShanghaiForkPatch );
+
 #ifdef FAIR
 DEFINE_SIMPLE_PATCH( DisableSelfDestructPatch );
 #endif

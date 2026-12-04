@@ -2002,6 +2002,32 @@ BOOST_AUTO_TEST_CASE( eth_estimateGas ) {
     BOOST_CHECK_EQUAL( response3, "0x1db20" );
 }
 
+// EIP-3860: no gas limit makes an oversized creation valid, so its estimate is an error, not 0
+BOOST_AUTO_TEST_CASE( eth_estimateGas_oversizedInitcode ) {
+    Json::Value config;
+    Json::Reader().parse( c_genesisConfigString, config );
+    config["skaleConfig"]["sChain"]["shanghaiForkPatchTimestamp"] = 1;
+    JsonRpcFixture fixture( Json::FastWriter().write( config ) );
+    // the fixture returns while the first block is being imported; Shanghai rules start once it
+    // is the parent of the pending block
+    for ( int i = 0; i < 100 && !ShanghaiForkPatch::isEnabledInWorkingBlock(); ++i )
+        std::this_thread::sleep_for( std::chrono::milliseconds( 100 ) );
+    BOOST_REQUIRE( ShanghaiForkPatch::isEnabledInWorkingBlock() );
+
+    size_t const maxInitcodeSize = 2 * 64 * 1024;
+    Json::Value create;
+    create["from"] = toJS( fixture.coinbase.address() );
+    create["data"] = "0x" + std::string( 2 * maxInitcodeSize, '0' );
+    // creation + 4 gas per zero byte + 2 gas per 32-byte word of initcode
+    BOOST_CHECK_EQUAL( fixture.rpcClient->eth_estimateGas( create ),
+        toJS( 53000 + 4 * maxInitcodeSize + 2 * ( maxInitcodeSize / 32 ) ) );
+
+    create["data"] = "0x" + std::string( 2 * ( maxInitcodeSize + 1 ), '0' );
+    BOOST_CHECK_EQUAL( fixture.estimateGasShouldFail( create ), "Max initcode size exceeded." );
+    BOOST_CHECK_THROW(
+        fixture.rpcClient->eth_createAccessList( create, "latest" ), jsonrpc::JsonRpcException );
+}
+
 BOOST_AUTO_TEST_CASE( eth_estimateGas_chainId ) {
     std::string _config = c_genesisConfigString;
     Json::Value ret;

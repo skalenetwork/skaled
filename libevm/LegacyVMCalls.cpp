@@ -119,19 +119,25 @@ int64_t LegacyVM::verifyJumpDest( u256 const& _dest, bool _throw ) {
 
 void LegacyVM::caseCreate() {
     m_bounce = &LegacyVM::interpretCases;
-    m_runGas = toInt63( m_schedule->createGas );
 
     // Collect arguments.
     u256 const endowment = m_SP[0];
     u256 const initOff = m_SP[1];
     u256 const initSize = m_SP[2];
 
+    // Sum the gas terms in u512 so a huge initSize cannot wrap before toInt63 checks it.
+    u512 const initWords = ( u512{ initSize } + 31 ) / 32;
+    u512 runGas = m_schedule->createGas;
+    // EIP-3860: charge per word of initcode (initcodeWordGas is 0 before Shanghai)
+    runGas += initWords * m_schedule->initcodeWordGas;
+
     u256 salt;
     if ( m_OP == Instruction::CREATE2 ) {
         salt = m_SP[3];
         // charge for hashing initCode = GSHA3WORD * ceil(len(init_code) / 32)
-        m_runGas += toInt63( ( u512{ initSize } + 31 ) / 32 * m_schedule->sha3WordGas );
+        runGas += initWords * m_schedule->sha3WordGas;
     }
+    m_runGas = toInt63( runGas );
 
     updateMem( memNeed( initOff, initSize ) );
 
@@ -139,6 +145,11 @@ void LegacyVM::caseCreate() {
     ON_OP();
 
     updateIOGas();
+
+    // EIP-3860: initcode over the limit aborts exceptionally, as if out of gas. This must
+    // precede the balance and depth checks below, which only make CREATE return 0.
+    if ( initSize > m_schedule->maxInitcodeSize )
+        throwOutOfGas();
 
     // Clear the return data buffer. This will not free the memory.
     m_returnData.clear();

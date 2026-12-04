@@ -207,6 +207,8 @@ public:
         m_baseFeePerGas = _v;
         noteDirty();
     }
+    /// EIP-4895: whether this header ends with withdrawalsRoot (always EmptyTrie on SKALE).
+    bool hasWithdrawalsRoot() const;
     template < class T >
     T seal( unsigned _offset = 0 ) const {
         T ret;
