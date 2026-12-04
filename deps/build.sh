@@ -2069,7 +2069,7 @@ then
 				echo -e "${COLOR_INFO}getting it from git${COLOR_DOTS}...${COLOR_RESET}"
 				eval git clone https://github.com/facebook/folly.git --recursive
                                 cd folly
-                                eval git checkout 5d415b5
+                                eval git checkout 5d415b5d34a5172e013855edd882444637e1598f
                                 cd ..
                                 echo -e "${COLOR_INFO}archiving it${COLOR_DOTS}...${COLOR_RESET}"
                                 eval tar -czf folly-from-git.tar.gz ./folly
@@ -2209,7 +2209,7 @@ then
 				echo -e "${COLOR_INFO}getting it from git${COLOR_DOTS}...${COLOR_RESET}"
 				eval git clone https://github.com/facebookincubator/fizz.git --recursive
                                 cd fizz
-                                eval git checkout fe96dd5
+                                eval git checkout fe96dd5d540f7a5dde334fe1cc110dcb44fd2e44
                                 cd ..
                                 echo -e "${COLOR_INFO}archiving it${COLOR_DOTS}...${COLOR_RESET}"
 				eval tar -czf fizz-from-git.tar.gz ./fizz
@@ -2258,7 +2258,7 @@ then
 				echo -e "${COLOR_INFO}getting it from git${COLOR_DOTS}...${COLOR_RESET}"
 				eval git clone https://github.com/facebook/wangle.git --recursive
                                 cd wangle
-                                eval git checkout a5480e3
+                                eval git checkout a5480e37df2670cdac080ba67e6cfa1dc5bd374a
                                 cd ..
                                 echo -e "${COLOR_INFO}archiving it${COLOR_DOTS}...${COLOR_RESET}"
 				eval tar -czf wangle-from-git.tar.gz ./wangle
@@ -2305,7 +2305,7 @@ then
                                 echo -e "${COLOR_INFO}getting it from git${COLOR_DOTS}...${COLOR_RESET}"
                                 eval git clone https://github.com/facebook/mvfst.git --recursive
                                 cd mvfst
-                                eval git checkout 0396bd6
+                                eval git checkout 0396bd61fdb0670a82c15812c1c946378f9a048c
                                 cd ..
                                 echo -e "${COLOR_INFO}archiving it${COLOR_DOTS}...${COLOR_RESET}"
                                 eval tar -czf mvfst-from-git.tar.gz ./mvfst
@@ -2356,7 +2356,7 @@ then
 				echo -e "${COLOR_INFO}getting it from git${COLOR_DOTS}...${COLOR_RESET}"
 				eval git clone https://github.com/facebook/proxygen.git --recursive
                                 cd proxygen
-                                eval git checkout 7ff5004
+                                eval git checkout 7ff50044cb11b433148096921e1a5754ccd55831
                                 cd ..
 				echo -e "${COLOR_INFO}archiving it${COLOR_DOTS}...${COLOR_RESET}"
 				eval tar -czf proxygen-from-git.tar.gz ./proxygen
