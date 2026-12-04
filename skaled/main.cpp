@@ -46,6 +46,7 @@
 
 #include <libdevcore/DBFactory.h>
 #include <libdevcore/FileSystem.h>
+#include <libdevcore/JsonUtils.h>
 #include <libdevcore/LevelDB.h>
 #include <libdevcore/LoggingProgramOptions.h>
 #include <libdevcore/SharedSpace.h>
@@ -1306,17 +1307,17 @@ int main( int argc, char** argv ) {
                 return EX_USAGE;
             } catch ( const json_spirit::Error_position& err ) {
                 BOOST_LOG( loggerError ) << "error in parsing config json:";
-                BOOST_LOG( loggerError ) << configJSON;
+                BOOST_LOG( loggerError ) << redactJsonFields( configJSON, c_secretConfigFields );
                 BOOST_LOG( loggerError ) << err.reason_ << " line " << err.line_;
                 return EX_CONFIG;
             } catch ( const std::exception& ex ) {
                 BOOST_LOG( loggerError ) << "provided configuration is incorrect";
-                BOOST_LOG( loggerError ) << configJSON;
+                BOOST_LOG( loggerError ) << redactJsonFields( configJSON, c_secretConfigFields );
                 BOOST_LOG( loggerError ) << nested_exception_what( ex );
                 return EX_CONFIG;
             } catch ( ... ) {
                 BOOST_LOG( loggerError ) << "provided configuration is incorrect";
-                BOOST_LOG( loggerError ) << configJSON;
+                BOOST_LOG( loggerError ) << redactJsonFields( configJSON, c_secretConfigFields );
                 return EX_CONFIG;
             }
         }
@@ -1333,12 +1334,10 @@ int main( int argc, char** argv ) {
             skutils::json_config_file_accessor::g_strImaMainNetURL =
                 skutils::tools::trim_copy( vm["main-net-url"].as< string >() );
             if ( !g_configAccesssor->validateImaMainNetURL() ) {
-                BOOST_LOG( loggerError ) << "bad --main-net-url=<url> parameter value: "
-                                         << skutils::json_config_file_accessor::g_strImaMainNetURL;
+                BOOST_LOG( loggerError ) << "bad --main-net-url=<url> parameter value";
                 return EX_SOFTWARE;
             }
-            BOOST_LOG( loggerDebug )
-                << "Main Net URL is: " << skutils::json_config_file_accessor::g_strImaMainNetURL;
+            BOOST_LOG( loggerDebug ) << "Main Net URL is set by --main-net-url";
         }
 #endif
 
@@ -2147,9 +2146,16 @@ int main( int argc, char** argv ) {
 
             std::string argv_string;
             {  // block
+                string mainNetUrl;
+                if ( vm.count( "main-net-url" ) )
+                    mainNetUrl = vm["main-net-url"].as< string >();
                 ostringstream ss;
-                for ( int i = 1; i < argc; ++i )
-                    ss << argv[i] << " ";
+                for ( int i = 1; i < argc; ++i ) {
+                    string arg = argv[i];
+                    if ( !mainNetUrl.empty() )
+                        boost::replace_all( arg, mainNetUrl, "<hidden>" );
+                    ss << arg << " ";
+                }
                 argv_string = ss.str();
             }  // block
 
