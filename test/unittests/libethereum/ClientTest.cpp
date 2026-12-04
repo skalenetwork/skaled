@@ -22,6 +22,7 @@
 #include <libdevcore/CommonJS.h>
 #include <libdevcore/DBImpl.h>
 #include <libdevcore/TransientDirectory.h>
+#include <libethashseal/Ethash.h>
 #include <libethashseal/GenesisInfo.h>
 #include <libethereum/ChainParams.h>
 #include <libethereum/ClientTest.h>
@@ -45,7 +46,12 @@ static size_t rand_port = ( srand( time( nullptr ) ), 1024 + rand() % 64000 );
 
 class TestClientFixture : public TestOutputHelperFixture {
 public:
-    TestClientFixture( const std::string& _config = "" ) try {
+    // _dbDir and _forceAction let a test reopen the database an earlier fixture left behind, as a
+    // node restart does. _adjustParams changes the chain parameters before the client is created.
+    TestClientFixture( const std::string& _config = "", fs::path const& _dbDir = fs::path(),
+        WithExisting _forceAction = WithExisting::Kill,
+        std::function< void( ChainParams& ) > const& _adjustParams = {} ) try {
+        fs::path const dbDir = _dbDir.empty() ? fs::path( m_tmpDir.path() ) : _dbDir;
         std::shared_ptr< ChainParams > chainParams = std::make_shared< ChainParams >();
         if ( _config != "" ) {
             Json::Value ret;
@@ -63,6 +69,8 @@ public:
 
         chainParams->sealEngineName = NoProof::name();
         chainParams->allowFutureBlocks = true;
+        if ( _adjustParams )
+            _adjustParams( *chainParams );
 
         string listenIP = "127.0.0.1";
         unsigned short listenPort = 30303;
@@ -70,11 +78,11 @@ public:
         netPrefs.discovery = false;
         netPrefs.pin = false;
 
-        auto nodesState = contents( m_tmpDir.path() / fs::path( "network.rlp" ) );
+        auto nodesState = contents( dbDir / fs::path( "network.rlp" ) );
 
-        setenv( "DATA_DIR", m_tmpDir.path().c_str(), 1 );
+        setenv( "DATA_DIR", dbDir.c_str(), 1 );
         m_ethereum.reset( new eth::ClientTest( chainParams, ( int ) chainParams->getNetworkId(),
-            shared_ptr< GasPricer >(), NULL, m_tmpDir.path(), WithExisting::Kill ) );
+            shared_ptr< GasPricer >(), NULL, dbDir, _forceAction ) );
 
         m_ethereum->setAuthor( coinbase.address() );
 
@@ -1413,6 +1421,80 @@ BOOST_AUTO_TEST_CASE( ClientSnapshotsTest, *boost::unit_test::disabled() ) {
 
     BOOST_REQUIRE_EQUAL(
         timestampFromBlockchain, testClient->getBlockTimestampFromSnapshot( snapshotBlockNumber ) );
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+BOOST_AUTO_TEST_SUITE( ClientRestartSuite )
+
+// A restarting node decodes stored block headers while Client::init runs, and their layout depends
+// on the fork patch timestamps (Shanghai adds withdrawalsRoot to headers that carry the Paris
+// seal). FAIR pre-enables London and Paris but takes Shanghai from the config, so unless the patch
+// parameters are loaded first it rejects its own Shanghai headers and cannot start again.
+BOOST_AUTO_TEST_CASE( restartWithShanghaiBlocks ) {
+    // Leaves the SchainPatch parameters at their defaults (every patch disabled) for later tests.
+    struct PatchReset {
+        ~PatchReset() {
+            SchainPatch::init( ChainParams() );
+            SchainPatch::useLatestBlockTimestamp( 0 );
+        }
+    } patchReset;
+
+    TransientDirectory dbDir;
+    auto const productionLikeChain = []( ChainParams& _chainParams ) {
+        // Real chains use the Ethash seal engine: it is what gives a block with a post-Paris
+        // parent its seal fields (prevRandao, nonce). NoProof never adds them.
+        _chainParams.setSealEngineName( Ethash::name() );
+        _chainParams.setPatchTimestamps( { { SchainPatchEnum::BerlinForkPatch, 1 },
+            { SchainPatchEnum::LondonForkPatch, 1 }, { SchainPatchEnum::ParisForkPatch, 1 },
+            { SchainPatchEnum::ShanghaiForkPatch, 1 } } );
+    };
+
+    h256 firstBlockHash;
+    BlockHeader firstBlockBeforeRestart;
+    {
+        TestClientFixture firstRun( "", dbDir.path(), WithExisting::Kill, productionLikeChain );
+        Client& client = *firstRun.ethereum();
+        // the fixture returns while the first block is being imported; wait until it is the head
+        for ( int i = 0; i < 100 && client.number() == 0; ++i )
+            std::this_thread::sleep_for( 100ms );
+        BOOST_REQUIRE_GE( client.number(), 1u );
+        firstBlockHash = client.hashFromNumber( 1 );
+        firstBlockBeforeRestart = client.blockInfo( firstBlockHash );
+        BOOST_REQUIRE_EQUAL( firstBlockBeforeRestart.hash(), firstBlockHash );
+#ifdef FAIR
+        // Paris is pre-enabled, so even the first block has the seal and the Shanghai layout
+        BOOST_REQUIRE_EQUAL( firstBlockBeforeRestart.sealFieldCount(), 2u );
+        BOOST_REQUIRE( firstBlockBeforeRestart.hasWithdrawalsRoot() );
+#else
+        // The genesis timestamp is 0, so the first block's parent is pre-Paris: the block has no
+        // seal and keeps the London layout although it is itself past Shanghai
+        BOOST_REQUIRE_EQUAL( firstBlockBeforeRestart.sealFieldCount(), 0u );
+        BOOST_REQUIRE( !firstBlockBeforeRestart.hasWithdrawalsRoot() );
+#endif
+    }
+
+    // A new process starts with no patch parameters loaded
+    SchainPatch::init( ChainParams() );
+    SchainPatch::useLatestBlockTimestamp( 0 );
+
+    TestClientFixture secondRun( "", dbDir.path(), WithExisting::Trust, productionLikeChain );
+    Client& client = *secondRun.ethereum();
+    BlockHeader const firstBlockAfterRestart = client.blockInfo( firstBlockHash );
+    BOOST_REQUIRE_EQUAL( firstBlockAfterRestart.hash(), firstBlockHash );
+    BOOST_REQUIRE_EQUAL( firstBlockAfterRestart.hasWithdrawalsRoot(),
+        firstBlockBeforeRestart.hasWithdrawalsRoot() );
+
+    // A block with a post-Paris parent has the seal and, past Shanghai, withdrawalsRoot. The
+    // fixture returns while the first block after the restart is being imported.
+    for ( int i = 0; i < 100 && client.number() < 2; ++i )
+        std::this_thread::sleep_for( 100ms );
+    BOOST_REQUIRE_GE( client.number(), 2u );
+    h256 const secondBlockHash = client.hashFromNumber( 2 );
+    BlockHeader const secondBlock = client.blockInfo( secondBlockHash );
+    BOOST_REQUIRE_EQUAL( secondBlock.hash(), secondBlockHash );
+    BOOST_REQUIRE_EQUAL( secondBlock.sealFieldCount(), 2u );
+    BOOST_REQUIRE( secondBlock.hasWithdrawalsRoot() );
 }
 
 BOOST_AUTO_TEST_SUITE_END()
