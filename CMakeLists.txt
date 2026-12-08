@@ -153,6 +153,7 @@ find_library( SCRYPT_LIBRARIES NAMES scrypt HINTS "${DEPS_INSTALL_ROOT}/lib")
 find_package( ethash CONFIG REQUIRED )
 
 include( ProjectSecp256k1 )
+include( ProjectMlDsaNative )
 
 find_package( Threads )
 

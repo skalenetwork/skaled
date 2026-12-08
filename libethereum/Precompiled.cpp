@@ -43,6 +43,7 @@
 #include <libdevcrypto/Common.h>
 #include <libdevcrypto/Hash.h>
 #include <libdevcrypto/LibSnark.h>
+#include <libdevcrypto/MlDsa.h>
 #include <libethcore/ChainOperationParams.h>
 #include <libethcore/Common.h>
 #include <libethereum/Client.h>
@@ -951,6 +952,53 @@ ETH_REGISTER_PRECOMPILED( getBlockRandom )( bytesConstRef, const PrecompiledCall
     return { false, response };  // 1st false - means bad error occur
 }
 
+std::pair< bool, bytes > verifyMlDsa( dev::crypto::MlDsaParams _params, bytesConstRef _in ) {
+    bool valid = false;
+    try {
+        size_t const keySize = dev::crypto::mldsaPublicKeySize( _params );
+        size_t const signatureSize = dev::crypto::mldsaSignatureSize( _params );
+        if ( _in.size() >= keySize + signatureSize )
+            valid = dev::crypto::mldsaVerify( _params, _in.cropped( 0, keySize ),
+                _in.cropped( keySize + signatureSize ), _in.cropped( keySize, signatureSize ) );
+    } catch ( ... ) {
+    }
+    return { true, toBigEndian( u256( valid ? 1 : 0 ) ) };
+}
+
+bigint mlDsaGas( dev::crypto::MlDsaParams _params, bigint const& _baseGas, size_t _inputSize ) {
+    size_t const headerSize =
+        dev::crypto::mldsaPublicKeySize( _params ) + dev::crypto::mldsaSignatureSize( _params );
+    bigint const messageSize = _inputSize > headerSize ? _inputSize - headerSize : 0;
+    return _baseGas + 6 * ( ( messageSize + 31 ) / 32 );
+}
+
+ETH_REGISTER_PRECOMPILED( verifyMLDSA44 )( bytesConstRef _in, const PrecompiledCallContext& ) {
+    return verifyMlDsa( dev::crypto::MlDsaParams::MlDsa44, _in );
+}
+
+ETH_REGISTER_PRECOMPILED_PRICER( verifyMLDSA44 )
+( bytesConstRef _in, ChainOperationParams const&, PrecompiledCallContext const& ) {
+    return mlDsaGas( dev::crypto::MlDsaParams::MlDsa44, 6500, _in.size() );
+}
+
+ETH_REGISTER_PRECOMPILED( verifyMLDSA65 )( bytesConstRef _in, const PrecompiledCallContext& ) {
+    return verifyMlDsa( dev::crypto::MlDsaParams::MlDsa65, _in );
+}
+
+ETH_REGISTER_PRECOMPILED_PRICER( verifyMLDSA65 )
+( bytesConstRef _in, ChainOperationParams const&, PrecompiledCallContext const& ) {
+    return mlDsaGas( dev::crypto::MlDsaParams::MlDsa65, 9000, _in.size() );
+}
+
+ETH_REGISTER_PRECOMPILED( verifyMLDSA87 )( bytesConstRef _in, const PrecompiledCallContext& ) {
+    return verifyMlDsa( dev::crypto::MlDsaParams::MlDsa87, _in );
+}
+
+ETH_REGISTER_PRECOMPILED_PRICER( verifyMLDSA87 )
+( bytesConstRef _in, ChainOperationParams const&, PrecompiledCallContext const& ) {
+    return mlDsaGas( dev::crypto::MlDsaParams::MlDsa87, 13500, _in.size() );
+}
+
 #ifdef BITE
 
 ETH_REGISTER_PRECOMPILED( submitCTX )( bytesConstRef _in, const PrecompiledCallContext& _ctx ) {
@@ -1538,3 +1586,12 @@ ETH_REGISTER_PRECOMPILED( getIMABLSPublicKey )( bytesConstRef, const Precompiled
 #endif
 
 }  // namespace
+
+bool dev::eth::isInactiveMlDsaPrecompiled(
+    Address const& _address, time_t _committedBlockTimestamp ) {
+    static const std::array< Address, 3 > mlDsaAddresses = { Address( 0x1012 ), Address( 0x1013 ),
+        Address( 0x1014 ) };
+    return std::find( mlDsaAddresses.begin(), mlDsaAddresses.end(), _address ) !=
+               mlDsaAddresses.end() &&
+           !MlDsaPrecompilePatch::isEnabledWhen( _committedBlockTimestamp );
+}

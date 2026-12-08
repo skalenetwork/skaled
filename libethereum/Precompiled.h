@@ -228,5 +228,8 @@ private:
 
 static constexpr size_t UINT256_SIZE = 32;
 
+/// True for an ML-DSA precompiled address while MlDsaPrecompilePatch is off.
+bool isInactiveMlDsaPrecompiled( Address const& _address, time_t _committedBlockTimestamp );
+
 }  // namespace eth
 }  // namespace dev
