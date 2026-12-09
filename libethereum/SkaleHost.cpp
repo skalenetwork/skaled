@@ -52,6 +52,7 @@ using namespace std;
 #include <libethereum/Client.h>
 #include <libethereum/CommonNet.h>
 #include <libethereum/Executive.h>
+#include <libethereum/patches/DecryptedTxFieldsPatch.h>
 
 #include <libweb3jsonrpc/JsonHelper.h>
 
@@ -467,32 +468,11 @@ h256 SkaleHost::receiveTransaction( const std::string& _rlp ) {
     return sha;
 }
 
-// keeps mutex unlocked when exists
-template < class M >
-class unlock_guard {
-private:
-    M& mutex_ref;
-    std::atomic_bool m_will_exit = false;
-
-public:
-    explicit unlock_guard( M& m ) : mutex_ref( m ) { mutex_ref.unlock(); }
-    ~unlock_guard() {
-        if ( !m_will_exit )
-            mutex_ref.lock();
-    }
-    void will_exit() { m_will_exit = true; }
-};
-
 ConsensusExtFace::Transactions SkaleHost::pendingTransactions( size_t _limit, u256& _stateRoot ) {
     assert( _limit > 0 );
     assert( _limit <= numeric_limits< unsigned int >::max() );
 
     ConsensusExtFace::Transactions out_vector;
-
-    if ( m_exitNeeded )
-        return out_vector;
-
-    std::lock_guard< std::mutex > pauseLock( m_consensusPauseMutex );
 
     if ( m_exitNeeded )
         return out_vector;
@@ -1080,11 +1060,15 @@ std::vector< Transaction > SkaleHost::processRegularTransactions(
     std::vector< Transaction > outTxns;
 #ifdef BITE
     CHECK_EXPRESSION( _decryptedTransactions.regularTxsMap );
-    auto regularTxnsIterator = _decryptedTransactions.regularTxsMap->begin();
 #endif
     size_t regularTxnsStartIndex = 0;
 #ifdef BITE
     regularTxnsStartIndex = _approvedTransactions.sizeCTX();
+    // decrypted fields to attach, keyed by block index; which ones depends on the block time,
+    // see libethereum/patches/DecryptedTxFieldsPatch.h
+    const std::shared_ptr< const DecryptedRegularTxsMap > decryptedFields =
+        dev::eth::patches::selectDecryptedFields( _decryptedTransactions.regularTxsMap,
+            regularTxnsStartIndex, _approvedTransactions.size(), latestInfo.timestamp() );
 #endif
     for ( size_t i = regularTxnsStartIndex; i < _approvedTransactions.size(); ++i ) {
         const bytes& data = _approvedTransactions.at( i );
@@ -1101,14 +1085,11 @@ std::vector< Transaction > SkaleHost::processRegularTransactions(
 #endif  // BITE
         );
 #ifdef BITE
-        if ( regularTxnsIterator != _decryptedTransactions.regularTxsMap->end() &&
-             regularTxnsIterator->first == i ) {
-            std::optional< DecryptedRegularTxFields > txFields = regularTxnsIterator->second;
-            if ( txFields.has_value() ) {
-                dev::Address to( txFields->to.data(), dev::Address::ConstructFromPointer );
-                t.setDecryptedFields( std::make_shared< dev::bytes >( txFields->data ),
-                    std::make_shared< dev::Address >( to ) );
-            }
+        auto txFields = decryptedFields->find( i );
+        if ( txFields != decryptedFields->end() && txFields->second.has_value() ) {
+            dev::Address to( txFields->second->to.data(), dev::Address::ConstructFromPointer );
+            t.setDecryptedFields( std::make_shared< dev::bytes >( txFields->second->data ),
+                std::make_shared< dev::Address >( to ) );
         }
 #endif
 
@@ -1127,10 +1108,6 @@ std::vector< Transaction > SkaleHost::processRegularTransactions(
         }
 #endif
         outTxns.push_back( t );
-#ifdef BITE
-        if ( regularTxnsIterator != _decryptedTransactions.regularTxsMap->end() )
-            ++regularTxnsIterator;
-#endif
     }
     return outTxns;
 }
@@ -1291,6 +1268,23 @@ std::array< std::string, 4 > SkaleHost::getCurrentBLSPublicKey() const {
 }
 
 #ifdef BITE
+
+void SkaleHost::setConsensusEpochId( uint64_t _epochId ) {
+    if ( !m_consensus ) {
+        BOOST_LOG( m_loggerWarning )
+            << "Consensus is not created, epoch id " << _epochId << " not passed to consensus";
+        return;
+    }
+    try {
+        m_consensus->setEpochId( _epochId );
+        BOOST_LOG( m_loggerInfo ) << "Passed epoch id " << _epochId << " to consensus";
+    } catch ( const std::exception& ex ) {
+        BOOST_LOG( m_loggerError )
+            << "Could not pass epoch id " << _epochId << " to consensus: " << ex.what();
+    } catch ( ... ) {
+        BOOST_LOG( m_loggerError ) << "Could not pass epoch id " << _epochId << " to consensus";
+    }
+}
 
 void SkaleHost::resetEncryptionStateForBlock( uint64_t _blockID ) {
     constexpr bool _isCalledFromTxn = true;
