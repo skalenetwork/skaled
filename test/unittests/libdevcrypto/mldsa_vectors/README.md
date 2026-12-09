@@ -1,7 +1,8 @@
 # ML-DSA verification vectors
 
-Used by `test/unittests/libdevcrypto/MlDsa.cpp`. Only cases that `dev::crypto::mldsaVerify` can run are
-kept: pure ML-DSA (FIPS 204 `ML-DSA.Verify`) with an empty context string. The files are minified JSON.
+The ACVP and Wycheproof files are used by `test/unittests/libdevcrypto/MlDsa.cpp`. Only cases that
+`dev::crypto::mldsaVerify` can run are kept: pure ML-DSA (FIPS 204 `ML-DSA.Verify`) with an empty
+context string. These files are minified JSON.
 
 ## `acvp_mldsa_sigver_pure_empty_context.json`
 
@@ -26,3 +27,13 @@ Wycheproof valid cases and from the sign-then-verify round trip with the library
   per test `tcId`, `comment`, `msg`, `sig`, `result`, `flags`.
 
 This leaves 173, 203 and 234 cases.
+
+## `eip8355_test_vectors.json`
+
+- Source: Ethereum EIPs, https://github.com/ethereum/EIPs, commit
+  `b10b1fb797ca0432cd9892cb9b2f0ede8301bec0`, `assets/eip-8355/test-vectors.json`, unchanged.
+- Licence: CC0 1.0.
+
+60 calls of the EIP-8355 precompiles with the expected output and gas, used by `mlDsaEipVectors` in
+`test/unittests/libethereum/PrecompiledTest.cpp`. Nine of them are Wycheproof cases with a non-empty
+context, which the precompiles must reject.

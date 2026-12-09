@@ -23,7 +23,7 @@ publicKey || signature || message
 
 ## Output
 
-Always 32 bytes, and the call always succeeds:
+Always 32 bytes, and the call succeeds unless it runs out of gas:
 
 - `1` (big-endian `uint256`) if the signature is valid;
 - `0` if the signature is invalid, the key or signature is malformed, or the input is shorter than
@@ -50,6 +50,9 @@ Each chain binds the functions in its config:
     "0x0000000000000000000000000000000000001014": { "precompiled": { "name": "verifyMLDSA87", "startingBlock": "0x0" } }
 }
 ```
+
+The patch gates the three addresses, so a node refuses to start if one of these names is bound to
+another address, or another function to one of these addresses.
 
 The bindings must reach a node only after its binary supports these names, because a node refuses to
 start with an unknown precompiled name.

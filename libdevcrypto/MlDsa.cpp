@@ -34,7 +34,7 @@ static_assert( MLDSA65_BYTES == mldsaSignatureSize( MlDsaParams::MlDsa65 ) );
 static_assert( MLDSA87_BYTES == mldsaSignatureSize( MlDsaParams::MlDsa87 ) );
 
 bool mldsaVerify( MlDsaParams _params, bytesConstRef _publicKey, bytesConstRef _message,
-    bytesConstRef _signature ) {
+    bytesConstRef _signature ) noexcept {
     if ( _publicKey.size() != mldsaPublicKeySize( _params ) ||
          _signature.size() != mldsaSignatureSize( _params ) )
         return false;

@@ -53,9 +53,9 @@ constexpr size_t mldsaSignatureSize( MlDsaParams _params ) {
     return 0;
 }
 
-/// Pure ML-DSA.Verify with an empty context; false for wrong sizes or malformed input. No throw.
+/// Pure ML-DSA.Verify with an empty context; false for wrong sizes or malformed input.
 bool mldsaVerify( MlDsaParams _params, bytesConstRef _publicKey, bytesConstRef _message,
-    bytesConstRef _signature );
+    bytesConstRef _signature ) noexcept;
 
 }  // namespace crypto
 }  // namespace dev

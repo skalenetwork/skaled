@@ -2710,6 +2710,48 @@ BOOST_AUTO_TEST_CASE( mlDsaRandomInput ) {
         }
 }
 
+BOOST_AUTO_TEST_CASE( mlDsaEipVectors ) {
+    ChainParams chainParams;
+    auto const vectors = mldsaLoadVectors( "eip8355_test_vectors.json" );
+    BOOST_REQUIRE_EQUAL( vectors.size(), 60 );
+    for ( auto const& vector : vectors ) {
+        std::string const name = vector["Name"].get< std::string >();
+        // Only the short-input case names no parameter set; the EIP runs it on ML-DSA-44.
+        size_t index = 0;
+        if ( name.find( "mldsa_65" ) != std::string::npos )
+            index = 1;
+        else if ( name.find( "mldsa_87" ) != std::string::npos )
+            index = 2;
+        std::string const& precompiled = c_mlDsaPrecompileds[index].name;
+        bytes const in = fromHex( vector["Input"].get< std::string >() );
+
+        auto const result =
+            PrecompiledRegistrar::executor( precompiled )( ref( in ), defaultPrecompiledContext );
+        BOOST_CHECK_MESSAGE(
+            result.first && toHex( result.second ) == vector["Expected"].get< std::string >(),
+            name );
+        BOOST_CHECK_MESSAGE( PrecompiledRegistrar::pricer( precompiled )( ref( in ), chainParams,
+                                 defaultPrecompiledContext ) == vector["Gas"].get< int >(),
+            name );
+    }
+}
+
+BOOST_AUTO_TEST_CASE( mlDsaBindingAddress ) {
+    auto bind = []( std::string const& _addressEnd, std::string const& _name ) {
+        PrecompiledContractMap precompiled;
+        jsonToAccountMap( "{\"0x00000000000000000000000000000000000010" + _addressEnd +
+                              "\":{\"precompiled\":{\"name\":\"" + _name + "\"}}}",
+            0, nullptr, &precompiled );
+        return precompiled.size();
+    };
+    BOOST_REQUIRE_EQUAL( bind( "12", "verifyMLDSA44" ), 1 );
+    BOOST_REQUIRE_EQUAL( bind( "13", "verifyMLDSA65" ), 1 );
+    BOOST_REQUIRE_EQUAL( bind( "14", "verifyMLDSA87" ), 1 );
+    BOOST_REQUIRE_THROW( bind( "16", "verifyMLDSA44" ), std::runtime_error );
+    BOOST_REQUIRE_THROW( bind( "12", "verifyMLDSA65" ), std::runtime_error );
+    BOOST_REQUIRE_THROW( bind( "12", "sha256" ), std::runtime_error );
+}
+
 BOOST_AUTO_TEST_CASE( bench_mlDsa,
     *ut::label( "bench" ) * boost::unit_test::precondition( dev::test::run_not_express ) ) {
     if ( !Options::get().all ) {

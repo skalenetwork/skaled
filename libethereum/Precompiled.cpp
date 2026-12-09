@@ -953,15 +953,12 @@ ETH_REGISTER_PRECOMPILED( getBlockRandom )( bytesConstRef, const PrecompiledCall
 }
 
 std::pair< bool, bytes > verifyMlDsa( dev::crypto::MlDsaParams _params, bytesConstRef _in ) {
+    size_t const keySize = dev::crypto::mldsaPublicKeySize( _params );
+    size_t const signatureSize = dev::crypto::mldsaSignatureSize( _params );
     bool valid = false;
-    try {
-        size_t const keySize = dev::crypto::mldsaPublicKeySize( _params );
-        size_t const signatureSize = dev::crypto::mldsaSignatureSize( _params );
-        if ( _in.size() >= keySize + signatureSize )
-            valid = dev::crypto::mldsaVerify( _params, _in.cropped( 0, keySize ),
-                _in.cropped( keySize + signatureSize ), _in.cropped( keySize, signatureSize ) );
-    } catch ( ... ) {
-    }
+    if ( _in.size() >= keySize + signatureSize )
+        valid = dev::crypto::mldsaVerify( _params, _in.cropped( 0, keySize ),
+            _in.cropped( keySize + signatureSize ), _in.cropped( keySize, signatureSize ) );
     return { true, toBigEndian( u256( valid ? 1 : 0 ) ) };
 }
 
@@ -1585,13 +1582,29 @@ ETH_REGISTER_PRECOMPILED( getIMABLSPublicKey )( bytesConstRef, const Precompiled
 }
 #endif
 
+struct MlDsaBinding {
+    std::string name;
+    Address address;
+};
+
+std::vector< MlDsaBinding > const& mlDsaBindings() {
+    static const std::vector< MlDsaBinding > bindings = { { "verifyMLDSA44", Address( 0x1012 ) },
+        { "verifyMLDSA65", Address( 0x1013 ) }, { "verifyMLDSA87", Address( 0x1014 ) } };
+    return bindings;
+}
+
 }  // namespace
 
 bool dev::eth::isInactiveMlDsaPrecompiled(
     Address const& _address, time_t _committedBlockTimestamp ) {
-    static const std::array< Address, 3 > mlDsaAddresses = { Address( 0x1012 ), Address( 0x1013 ),
-        Address( 0x1014 ) };
-    return std::find( mlDsaAddresses.begin(), mlDsaAddresses.end(), _address ) !=
-               mlDsaAddresses.end() &&
-           !MlDsaPrecompilePatch::isEnabledWhen( _committedBlockTimestamp );
+    for ( auto const& binding : mlDsaBindings() )
+        if ( binding.address == _address )
+            return !MlDsaPrecompilePatch::isEnabledWhen( _committedBlockTimestamp );
+    return false;
+}
+
+void dev::eth::checkMlDsaPrecompiledBinding( std::string const& _name, Address const& _address ) {
+    for ( auto const& binding : mlDsaBindings() )
+        if ( ( _name == binding.name ) != ( _address == binding.address ) )
+            BOOST_THROW_EXCEPTION( std::runtime_error( "Wrong address for precompiled " + _name ) );
 }

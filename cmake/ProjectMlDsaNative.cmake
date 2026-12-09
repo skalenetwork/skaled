@@ -23,6 +23,10 @@ ExternalProject_Add(
     BUILD_BYPRODUCTS "${MLDSA_NATIVE_LIBRARY}"
 )
 
+# Rebuild the library when its build files or options change.
+file(GLOB mldsa_native_overlay "${CMAKE_CURRENT_LIST_DIR}/mldsa_native/*")
+ExternalProject_Add_StepDependencies(mldsa_native patch ${mldsa_native_overlay})
+
 add_library(MlDsaNative STATIC IMPORTED)
 file(MAKE_DIRECTORY "${MLDSA_NATIVE_INCLUDE_DIR}")  # Must exist.
 set_property(TARGET MlDsaNative PROPERTY IMPORTED_LOCATION "${MLDSA_NATIVE_LIBRARY}")
