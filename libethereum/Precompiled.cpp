@@ -952,6 +952,12 @@ ETH_REGISTER_PRECOMPILED( getBlockRandom )( bytesConstRef, const PrecompiledCall
     return { false, response };  // 1st false - means bad error occur
 }
 
+// EIP-8355 gas schedule.
+constexpr int64_t c_mlDsa44BaseGas = 6500;
+constexpr int64_t c_mlDsa65BaseGas = 9000;
+constexpr int64_t c_mlDsa87BaseGas = 13500;
+constexpr int64_t c_mlDsaMessageWordGas = 6;
+
 std::pair< bool, bytes > verifyMlDsa( dev::crypto::MlDsaParams _params, bytesConstRef _in ) {
     size_t const keySize = dev::crypto::mldsaPublicKeySize( _params );
     size_t const signatureSize = dev::crypto::mldsaSignatureSize( _params );
@@ -966,7 +972,7 @@ bigint mlDsaGas( dev::crypto::MlDsaParams _params, bigint const& _baseGas, size_
     size_t const headerSize =
         dev::crypto::mldsaPublicKeySize( _params ) + dev::crypto::mldsaSignatureSize( _params );
     bigint const messageSize = _inputSize > headerSize ? _inputSize - headerSize : 0;
-    return _baseGas + 6 * ( ( messageSize + 31 ) / 32 );
+    return _baseGas + c_mlDsaMessageWordGas * ( ( messageSize + 31 ) / 32 );
 }
 
 ETH_REGISTER_PRECOMPILED( verifyMLDSA44 )( bytesConstRef _in, const PrecompiledCallContext& ) {
@@ -975,7 +981,7 @@ ETH_REGISTER_PRECOMPILED( verifyMLDSA44 )( bytesConstRef _in, const PrecompiledC
 
 ETH_REGISTER_PRECOMPILED_PRICER( verifyMLDSA44 )
 ( bytesConstRef _in, ChainOperationParams const&, PrecompiledCallContext const& ) {
-    return mlDsaGas( dev::crypto::MlDsaParams::MlDsa44, 6500, _in.size() );
+    return mlDsaGas( dev::crypto::MlDsaParams::MlDsa44, c_mlDsa44BaseGas, _in.size() );
 }
 
 ETH_REGISTER_PRECOMPILED( verifyMLDSA65 )( bytesConstRef _in, const PrecompiledCallContext& ) {
@@ -984,7 +990,7 @@ ETH_REGISTER_PRECOMPILED( verifyMLDSA65 )( bytesConstRef _in, const PrecompiledC
 
 ETH_REGISTER_PRECOMPILED_PRICER( verifyMLDSA65 )
 ( bytesConstRef _in, ChainOperationParams const&, PrecompiledCallContext const& ) {
-    return mlDsaGas( dev::crypto::MlDsaParams::MlDsa65, 9000, _in.size() );
+    return mlDsaGas( dev::crypto::MlDsaParams::MlDsa65, c_mlDsa65BaseGas, _in.size() );
 }
 
 ETH_REGISTER_PRECOMPILED( verifyMLDSA87 )( bytesConstRef _in, const PrecompiledCallContext& ) {
@@ -993,7 +999,7 @@ ETH_REGISTER_PRECOMPILED( verifyMLDSA87 )( bytesConstRef _in, const PrecompiledC
 
 ETH_REGISTER_PRECOMPILED_PRICER( verifyMLDSA87 )
 ( bytesConstRef _in, ChainOperationParams const&, PrecompiledCallContext const& ) {
-    return mlDsaGas( dev::crypto::MlDsaParams::MlDsa87, 13500, _in.size() );
+    return mlDsaGas( dev::crypto::MlDsaParams::MlDsa87, c_mlDsa87BaseGas, _in.size() );
 }
 
 #ifdef BITE
