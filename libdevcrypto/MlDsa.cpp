@@ -26,31 +26,41 @@
 namespace dev {
 namespace crypto {
 
-static_assert( MLDSA44_PUBLICKEYBYTES == mldsaPublicKeySize( MlDsaParams::MlDsa44 ) );
-static_assert( MLDSA65_PUBLICKEYBYTES == mldsaPublicKeySize( MlDsaParams::MlDsa65 ) );
-static_assert( MLDSA87_PUBLICKEYBYTES == mldsaPublicKeySize( MlDsaParams::MlDsa87 ) );
-static_assert( MLDSA44_BYTES == mldsaSignatureSize( MlDsaParams::MlDsa44 ) );
-static_assert( MLDSA65_BYTES == mldsaSignatureSize( MlDsaParams::MlDsa65 ) );
-static_assert( MLDSA87_BYTES == mldsaSignatureSize( MlDsaParams::MlDsa87 ) );
+namespace {
+
+struct MlDsaScheme {
+    size_t publicKeySize;
+    size_t signatureSize;
+    decltype( &skaled_mldsa44_verify ) verify;
+};
+
+constexpr MlDsaScheme c_schemes[] = {
+    { MLDSA44_PUBLICKEYBYTES, MLDSA44_BYTES, skaled_mldsa44_verify },
+    { MLDSA65_PUBLICKEYBYTES, MLDSA65_BYTES, skaled_mldsa65_verify },
+    { MLDSA87_PUBLICKEYBYTES, MLDSA87_BYTES, skaled_mldsa87_verify },
+};
+
+MlDsaScheme const& schemeOf( MlDsaParams _params ) {
+    return c_schemes[static_cast< size_t >( _params )];
+}
+
+}  // namespace
+
+size_t mldsaPublicKeySize( MlDsaParams _params ) {
+    return schemeOf( _params ).publicKeySize;
+}
+
+size_t mldsaSignatureSize( MlDsaParams _params ) {
+    return schemeOf( _params ).signatureSize;
+}
 
 bool mldsaVerify( MlDsaParams _params, bytesConstRef _publicKey, bytesConstRef _message,
     bytesConstRef _signature ) noexcept {
-    if ( _publicKey.size() != mldsaPublicKeySize( _params ) ||
-         _signature.size() != mldsaSignatureSize( _params ) )
+    MlDsaScheme const& scheme = schemeOf( _params );
+    if ( _publicKey.size() != scheme.publicKeySize || _signature.size() != scheme.signatureSize )
         return false;
-
-    switch ( _params ) {
-    case MlDsaParams::MlDsa44:
-        return skaled_mldsa44_verify( _signature.data(), _message.data(), _message.size(), nullptr,
-                   0, _publicKey.data() ) == 0;
-    case MlDsaParams::MlDsa65:
-        return skaled_mldsa65_verify( _signature.data(), _message.data(), _message.size(), nullptr,
-                   0, _publicKey.data() ) == 0;
-    case MlDsaParams::MlDsa87:
-        return skaled_mldsa87_verify( _signature.data(), _message.data(), _message.size(), nullptr,
-                   0, _publicKey.data() ) == 0;
-    }
-    return false;
+    return scheme.verify( _signature.data(), _message.data(), _message.size(), nullptr, 0,
+               _publicKey.data() ) == 0;
 }
 
 }  // namespace crypto

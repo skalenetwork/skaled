@@ -29,29 +29,8 @@ namespace crypto {
 
 enum class MlDsaParams { MlDsa44, MlDsa65, MlDsa87 };
 
-constexpr size_t mldsaPublicKeySize( MlDsaParams _params ) {
-    switch ( _params ) {
-    case MlDsaParams::MlDsa44:
-        return 1312;
-    case MlDsaParams::MlDsa65:
-        return 1952;
-    case MlDsaParams::MlDsa87:
-        return 2592;
-    }
-    return 0;
-}
-
-constexpr size_t mldsaSignatureSize( MlDsaParams _params ) {
-    switch ( _params ) {
-    case MlDsaParams::MlDsa44:
-        return 2420;
-    case MlDsaParams::MlDsa65:
-        return 3309;
-    case MlDsaParams::MlDsa87:
-        return 4627;
-    }
-    return 0;
-}
+size_t mldsaPublicKeySize( MlDsaParams _params );
+size_t mldsaSignatureSize( MlDsaParams _params );
 
 /// Pure ML-DSA.Verify with an empty context; false for wrong sizes or malformed input.
 bool mldsaVerify( MlDsaParams _params, bytesConstRef _publicKey, bytesConstRef _message,
