@@ -4,6 +4,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <cstdlib>
 #include <fstream>
 
 using namespace dev::crypto;
@@ -50,8 +51,15 @@ dev::test::MlDsaSignedMessage dev::test::mldsaSign( MlDsaParams _params, bytes c
 }
 
 nlohmann::json dev::test::mldsaLoadVectors( std::string const& _fileName ) {
-    std::ifstream file( std::string( MLDSA_VECTORS_DIR ) + "/" + _fileName );
-    BOOST_REQUIRE_MESSAGE( file, "cannot open " << _fileName );
+    // The compiled-in directory is the source tree testeth was built from; the environment
+    // variable of the same name lets the binary run from another checkout.
+    char const* const overrideDir = std::getenv( "MLDSA_VECTORS_DIR" );
+    std::string const path =
+        std::string( overrideDir && *overrideDir ? overrideDir : MLDSA_VECTORS_DIR ) + "/" +
+        _fileName;
+    std::ifstream file( path );
+    BOOST_REQUIRE_MESSAGE(
+        file, "cannot open " << path << "; set MLDSA_VECTORS_DIR to the vectors directory" );
     return nlohmann::json::parse( file );
 }
 

@@ -228,8 +228,9 @@ private:
 
 static constexpr size_t UINT256_SIZE = 32;
 
-/// True for an ML-DSA precompiled address while MlDsaPrecompilePatch is off.
-bool isInactiveMlDsaPrecompiled( Address const& _address, time_t _committedBlockTimestamp );
+/// False only for an ML-DSA precompiled address while MlDsaPrecompilePatch is off; any other
+/// address is not gated by that patch and gives true.
+bool isActiveMLDsaPrecompiled( Address const& _address, time_t _committedBlockTimestamp );
 
 /// @throws unless ML-DSA functions and their patch-gated addresses are bound only to each other.
 void checkMlDsaPrecompiledBinding( std::string const& _name, Address const& _address );

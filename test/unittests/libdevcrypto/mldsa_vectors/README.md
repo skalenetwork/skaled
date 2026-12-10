@@ -4,6 +4,10 @@ The ACVP and Wycheproof files are used by `test/unittests/libdevcrypto/MlDsa.cpp
 `dev::crypto::mldsaVerify` can run are kept: pure ML-DSA (FIPS 204 `ML-DSA.Verify`) with an empty
 context string. These files are minified JSON.
 
+`testeth` looks for them in this directory of the source tree it was built from. To run the binary
+from another checkout, set the `MLDSA_VECTORS_DIR` environment variable to the directory that holds
+them.
+
 ## `acvp_mldsa_sigver_pure_empty_context.json`
 
 - Source: NIST ACVP-Server, https://github.com/usnistgov/ACVP-Server, commit

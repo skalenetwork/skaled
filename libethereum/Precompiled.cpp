@@ -1595,12 +1595,12 @@ std::vector< MlDsaBinding > const& mlDsaBindings() {
 
 }  // namespace
 
-bool dev::eth::isInactiveMlDsaPrecompiled(
+bool dev::eth::isActiveMLDsaPrecompiled(
     Address const& _address, time_t _committedBlockTimestamp ) {
     for ( auto const& binding : mlDsaBindings() )
         if ( binding.address == _address )
-            return !MlDsaPrecompilePatch::isEnabledWhen( _committedBlockTimestamp );
-    return false;
+            return MlDsaPrecompilePatch::isEnabledWhen( _committedBlockTimestamp );
+    return true;
 }
 
 void dev::eth::checkMlDsaPrecompiledBinding( std::string const& _name, Address const& _address ) {
