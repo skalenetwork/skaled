@@ -10,10 +10,10 @@ set(MLDSA_NATIVE_INCLUDE_DIR "${prefix}/include/mldsa_native")
 set(mldsa_native_overlay "${CMAKE_CURRENT_LIST_DIR}/mldsa_native")
 
 # The library is configured as a separate project, so the sanitizer flags of the main build do not
-# reach it unless they are passed on. Without SANITIZE its C flags are left as they were.
-set(mldsa_native_sanitizer_args "")
+# reach it unless they are passed on.
+set(mldsa_native_c_flags "")
 if (SANITIZE)
-    set(mldsa_native_sanitizer_args "-DCMAKE_C_FLAGS=-fsanitize=${SANITIZE} -fno-omit-frame-pointer")
+    set(mldsa_native_c_flags "-fsanitize=${SANITIZE} -fno-omit-frame-pointer")
 endif()
 
 ExternalProject_Add(
@@ -29,7 +29,7 @@ ExternalProject_Add(
                -DCMAKE_BUILD_TYPE=Release
                -DCMAKE_POSITION_INDEPENDENT_CODE=ON
                -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
-               ${mldsa_native_sanitizer_args}
+               "-DCMAKE_C_FLAGS=${mldsa_native_c_flags}"
     LOG_CONFIGURE 1
     LOG_BUILD 1
     LOG_INSTALL 1
