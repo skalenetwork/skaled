@@ -54,6 +54,7 @@
 #include <boost/algorithm/string.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 
+#include <array>
 #include <mutex>
 
 #include <secp256k1_sha256.h>
@@ -1589,36 +1590,44 @@ ETH_REGISTER_PRECOMPILED( getIMABLSPublicKey )( bytesConstRef, const Precompiled
 }
 #endif
 
-struct MlDsaBinding {
+struct PatchGatedPrecompiled {
     char const* name;
     Address address;
+    bool ( *isEnabledWhen )( time_t _committedBlockTimestamp );
+    bool pricedInCode;
 };
 
-std::array< MlDsaBinding, 3 > const& mlDsaBindings() {
-    static const std::array bindings = {
-        MlDsaBinding{ "verifyMLDSA44", Address( 0x1012 ) },
-        MlDsaBinding{ "verifyMLDSA65", Address( 0x1013 ) },
-        MlDsaBinding{ "verifyMLDSA87", Address( 0x1014 ) },
-    };
-    return bindings;
+auto const& patchGatedPrecompileds() {
+    static const auto table = std::to_array< PatchGatedPrecompiled >( {
+        { "verifyMLDSA44", Address( 0x1012 ), &MlDsaPrecompilePatch::isEnabledWhen, true },
+        { "verifyMLDSA65", Address( 0x1013 ), &MlDsaPrecompilePatch::isEnabledWhen, true },
+        { "verifyMLDSA87", Address( 0x1014 ), &MlDsaPrecompilePatch::isEnabledWhen, true },
+#ifdef BITE
+        { "submitCTX", Address( 0x1B ), &Bite2Patch::isEnabledWhen, false },
+        { "encryptECIES", Address( 0x1C ), &Bite2Patch::isEnabledWhen, false },
+        { "encryptTE", Address( 0x1D ), &Bite2Patch::isEnabledWhen, false },
+#endif
+    } );
+    return table;
 }
 
 }  // namespace
 
-bool dev::eth::isAllowedByMlDsaPatch( Address const& _address, time_t _committedBlockTimestamp ) {
-    for ( auto const& binding : mlDsaBindings() )
-        if ( binding.address == _address )
-            return MlDsaPrecompilePatch::isEnabledWhen( _committedBlockTimestamp );
+bool dev::eth::isPrecompiledEnabledWhen(
+    Address const& _address, time_t _committedBlockTimestamp ) {
+    for ( auto const& precompiled : patchGatedPrecompileds() )
+        if ( precompiled.address == _address )
+            return precompiled.isEnabledWhen( _committedBlockTimestamp );
     return true;
 }
 
-void dev::eth::checkMlDsaPrecompiledBinding(
+void dev::eth::checkPatchGatedPrecompiledBinding(
     std::string const& _name, Address const& _address, bool _linearPrice ) {
-    for ( auto const& binding : mlDsaBindings() ) {
-        bool const sameName = _name == binding.name;
-        if ( sameName != ( _address == binding.address ) )
+    for ( auto const& precompiled : patchGatedPrecompileds() ) {
+        bool const sameName = _name == precompiled.name;
+        if ( sameName != ( _address == precompiled.address ) )
             BOOST_THROW_EXCEPTION( std::runtime_error( "Wrong address for precompiled " + _name ) );
-        if ( sameName && _linearPrice )
+        if ( sameName && _linearPrice && precompiled.pricedInCode )
             BOOST_THROW_EXCEPTION( std::runtime_error( "Linear price not allowed for " + _name ) );
     }
 }

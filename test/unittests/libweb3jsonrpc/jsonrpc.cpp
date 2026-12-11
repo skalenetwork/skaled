@@ -5397,38 +5397,65 @@ void checkMlDsaAnswers( JsonRpcFixture& _fixture, std::string const& _probe,
     BOOST_REQUIRE_EQUAL( word( 3 ), expected );
 }
 
-void checkMlDsaLooksUnbound( JsonRpcFixture& _fixture, std::string const& _probe,
-    std::string const& _block = "latest" ) {
+template < class Bindings >
+void checkCallsLookUnbound( JsonRpcFixture& _fixture, std::string const& _probe,
+    Bindings const& _bindings, std::string const& _block = "latest" ) {
     bytes const input( 4000, 0x5a );
     std::string const unboundProbe =
         probeStaticCall( _fixture, _probe, c_unboundAddress, input, _block );
-    for ( auto const& binding : c_mlDsaBindings )
+    for ( auto const& binding : _bindings )
         BOOST_REQUIRE_EQUAL(
             probeStaticCall( _fixture, _probe, binding.address, input, _block ), unboundProbe );
 }
 
-void checkMlDsaTransactionsLookUnbound( JsonRpcFixture& _fixture ) {
+template < class Bindings >
+void checkTransactionsLookUnbound( JsonRpcFixture& _fixture, Bindings const& _bindings ) {
     bytes const input( 4000, 0x5a );
     u256 const unboundGas = directTransactionGas( _fixture, c_unboundAddress, input );
-    for ( auto const& binding : c_mlDsaBindings )
+    for ( auto const& binding : _bindings )
         BOOST_REQUIRE_EQUAL( directTransactionGas( _fixture, binding.address, input ), unboundGas );
 }
+
+#ifdef BITE
+struct Bite2Binding {
+    std::string address;
+    std::string name;
+};
+const std::vector< Bite2Binding > c_bite2Bindings = {
+    { "0x000000000000000000000000000000000000001B", "submitCTX" },
+    { "0x000000000000000000000000000000000000001C", "encryptECIES" },
+    { "0x000000000000000000000000000000000000001D", "encryptTE" },
+};
+
+std::string bite2Config() {
+    Json::Value ret;
+    Json::Reader().parse( c_genesisConfigString, ret );
+    for ( auto const& binding : c_bite2Bindings ) {
+        Json::Value& precompiled = ret["accounts"][binding.address]["precompiled"];
+        precompiled["name"] = binding.name;
+        precompiled["linear"]["base"] = 15;
+        precompiled["linear"]["word"] = 0;
+    }
+    ret["skaleConfig"]["sChain"]["berlinForkPatchTimestamp"] = 1;
+    return Json::FastWriter().write( ret );
+}
+#endif
 }  // namespace
 
 BOOST_AUTO_TEST_CASE( mlDsaPrecompiledWithoutPatch ) {
     JsonRpcFixture fixture( mlDsaConfig( true, 0 ) );
     dev::eth::simulateMining( *( fixture.client ), 20 );
     std::string const probe = deployStaticCallProbe( fixture );
-    checkMlDsaLooksUnbound( fixture, probe );
-    checkMlDsaTransactionsLookUnbound( fixture );
+    checkCallsLookUnbound( fixture, probe, c_mlDsaBindings );
+    checkTransactionsLookUnbound( fixture, c_mlDsaBindings );
 }
 
 BOOST_AUTO_TEST_CASE( mlDsaPrecompiledWithoutBindings ) {
     JsonRpcFixture fixture( mlDsaConfig( false, 1 ) );
     dev::eth::simulateMining( *( fixture.client ), 20 );
     std::string const probe = deployStaticCallProbe( fixture );
-    checkMlDsaLooksUnbound( fixture, probe );
-    checkMlDsaTransactionsLookUnbound( fixture );
+    checkCallsLookUnbound( fixture, probe, c_mlDsaBindings );
+    checkTransactionsLookUnbound( fixture, c_mlDsaBindings );
 }
 
 BOOST_AUTO_TEST_CASE( mlDsaPrecompiledActivation ) {
@@ -5436,8 +5463,8 @@ BOOST_AUTO_TEST_CASE( mlDsaPrecompiledActivation ) {
     JsonRpcFixture fixture( mlDsaConfig( true, activationTimestamp ) );
     dev::eth::simulateMining( *( fixture.client ), 20 );
     std::string const probe = deployStaticCallProbe( fixture );
-    checkMlDsaLooksUnbound( fixture, probe );
-    checkMlDsaTransactionsLookUnbound( fixture );
+    checkCallsLookUnbound( fixture, probe, c_mlDsaBindings );
+    checkTransactionsLookUnbound( fixture, c_mlDsaBindings );
     BOOST_REQUIRE_LT( fixture.client->blockInfo( LatestBlock ).timestamp(), activationTimestamp );
 #ifdef HISTORIC_STATE
     std::string const lastBlockBeforeActivation = toJS( fixture.client->number() );
@@ -5464,9 +5491,26 @@ BOOST_AUTO_TEST_CASE( mlDsaPrecompiledActivation ) {
     }
 
 #ifdef HISTORIC_STATE
-    checkMlDsaLooksUnbound( fixture, probe, lastBlockBeforeActivation );
+    checkCallsLookUnbound( fixture, probe, c_mlDsaBindings, lastBlockBeforeActivation );
 #endif
 }
+
+#ifdef BITE
+BOOST_AUTO_TEST_CASE( bite2PrecompiledWithoutPatch ) {
+    JsonRpcFixture fixture( bite2Config() );
+    dev::eth::simulateMining( *( fixture.client ), 20 );
+    std::string const probe = deployStaticCallProbe( fixture );
+#ifdef HISTORIC_STATE
+    std::string const probeBlock = toJS( fixture.client->number() );
+#endif
+    // Mines blocks first: eth_call caches by block number, so no latest call may run at probeBlock.
+    checkTransactionsLookUnbound( fixture, c_bite2Bindings );
+    checkCallsLookUnbound( fixture, probe, c_bite2Bindings );
+#ifdef HISTORIC_STATE
+    checkCallsLookUnbound( fixture, probe, c_bite2Bindings, probeBlock );
+#endif
+}
+#endif
 
 BOOST_AUTO_TEST_CASE( getBlockRandom ) {
     std::string _config = c_genesisConfigString;

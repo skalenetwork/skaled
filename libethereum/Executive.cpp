@@ -38,19 +38,6 @@
 
 using namespace std;
 using namespace dev;
-
-#ifdef BITE
-namespace {
-bool isBite2OnlyPrecompiled( Address const& _addr ) {
-    static const std::array< Address, 3 > bite2Only = {
-        Address( "0x000000000000000000000000000000000000001B" ),  // submitCTX
-        Address( "0x000000000000000000000000000000000000001C" ),  // encryptECIES
-        Address( "0x000000000000000000000000000000000000001D" ),  // encryptTE
-    };
-    return std::find( bite2Only.begin(), bite2Only.end(), _addr ) != bite2Only.end();
-}
-}  // namespace
-#endif
 using namespace dev::eth;
 using skale::State;
 
@@ -369,7 +356,7 @@ void Executive::initAccessSets() {
     }
 
     for ( auto const& addr : m_chainParams.precompiledAddresses() ) {
-        if ( isAllowedByMlDsaPatch( addr, m_envInfo.committedBlockTimestamp() ) )
+        if ( isPrecompiledEnabledWhen( addr, m_envInfo.committedBlockTimestamp() ) )
             m_accessSets->accessedAddresses.insert( addr );
     }
 
@@ -422,12 +409,7 @@ bool Executive::call( CallParameters const& _p, u256 const& _gasPrice, Address c
         m_chainParams.isPrecompiled( _p.codeAddress, m_envInfo.number() ) &&
         m_chainParams.precompiledExecutionAllowedFrom(
             _p.codeAddress, _p.senderAddress, m_readOnly ) &&
-        isAllowedByMlDsaPatch( _p.codeAddress, m_envInfo.committedBlockTimestamp() );
-#ifdef BITE
-    if ( accessAsPrecompiled && !Bite2Patch::isEnabledInWorkingBlock() &&
-         isBite2OnlyPrecompiled( _p.codeAddress ) )
-        accessAsPrecompiled = false;
-#endif
+        isPrecompiledEnabledWhen( _p.codeAddress, m_envInfo.committedBlockTimestamp() );
     if ( accessAsPrecompiled ) {
         MICROPROFILE_SCOPEI( "Executive", "call-precompiled", MP_CYAN );
         PrecompiledCallContext ctx{ m_envInfo.number(), m_envInfo.committedBlockTimestamp(),

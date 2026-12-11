@@ -1786,6 +1786,59 @@ BOOST_AUTO_TEST_CASE( ecpairingCost ) {
     BOOST_CHECK_EQUAL( static_cast< int >( costIstanbul ), in.size() / 192 * 34000 + 45000 );
 }
 
+BOOST_AUTO_TEST_CASE( patchGatedPrecompiledEnabledWhen ) {
+    ChainOperationParams params;
+    params.setPatchTimestamps( { { SchainPatchEnum::MlDsaPrecompilePatch, 100 } } );
+#ifdef BITE
+    params.setPatchTimestamps( { { SchainPatchEnum::Bite2Patch, 200 } } );
+#endif
+    SchainPatch::init( params );
+
+    for ( auto const& address : { Address( 0x1012 ), Address( 0x1013 ), Address( 0x1014 ) } ) {
+        BOOST_REQUIRE( !isPrecompiledEnabledWhen( address, 99 ) );
+        BOOST_REQUIRE( isPrecompiledEnabledWhen( address, 100 ) );
+    }
+#ifdef BITE
+    for ( auto const& address : { Address( 0x1B ), Address( 0x1C ), Address( 0x1D ) } ) {
+        BOOST_REQUIRE( !isPrecompiledEnabledWhen( address, 199 ) );
+        BOOST_REQUIRE( isPrecompiledEnabledWhen( address, 200 ) );
+    }
+#endif
+    BOOST_REQUIRE( isPrecompiledEnabledWhen( Address( 0x02 ), 0 ) );
+
+    SchainPatch::init( ChainOperationParams() );
+}
+
+BOOST_AUTO_TEST_CASE( patchGatedPrecompiledBinding ) {
+    auto bind = []( Address const& _address, std::string const& _name, bool _linear = false ) {
+        std::string const price = _linear ? ",\"linear\":{\"base\":3000,\"word\":0}" : "";
+        PrecompiledContractMap precompiled;
+        jsonToAccountMap( "{\"0x" + _address.hex() + "\":{\"precompiled\":{\"name\":\"" + _name +
+                              "\"" + price + "}}}",
+            0, nullptr, &precompiled );
+        return precompiled.size();
+    };
+    BOOST_REQUIRE_EQUAL( bind( Address( 0x1012 ), "verifyMLDSA44" ), 1 );
+    BOOST_REQUIRE_EQUAL( bind( Address( 0x1013 ), "verifyMLDSA65" ), 1 );
+    BOOST_REQUIRE_EQUAL( bind( Address( 0x1014 ), "verifyMLDSA87" ), 1 );
+    BOOST_REQUIRE_THROW( bind( Address( 0x1016 ), "verifyMLDSA44" ), std::runtime_error );
+    BOOST_REQUIRE_THROW( bind( Address( 0x1012 ), "verifyMLDSA65" ), std::runtime_error );
+    BOOST_REQUIRE_THROW( bind( Address( 0x1012 ), "sha256" ), std::runtime_error );
+
+    BOOST_REQUIRE_THROW( bind( Address( 0x1012 ), "verifyMLDSA44", true ), std::runtime_error );
+    BOOST_REQUIRE_THROW( bind( Address( 0x1013 ), "verifyMLDSA65", true ), std::runtime_error );
+    BOOST_REQUIRE_THROW( bind( Address( 0x1014 ), "verifyMLDSA87", true ), std::runtime_error );
+    BOOST_REQUIRE_EQUAL( bind( Address( 0x02 ), "sha256", true ), 1 );
+#ifdef BITE
+    BOOST_REQUIRE_EQUAL( bind( Address( 0x1B ), "submitCTX", true ), 1 );
+    BOOST_REQUIRE_EQUAL( bind( Address( 0x1C ), "encryptECIES", true ), 1 );
+    BOOST_REQUIRE_EQUAL( bind( Address( 0x1D ), "encryptTE", true ), 1 );
+    BOOST_REQUIRE_THROW( bind( Address( 0x1E ), "submitCTX", true ), std::runtime_error );
+    BOOST_REQUIRE_THROW( bind( Address( 0x1B ), "encryptECIES", true ), std::runtime_error );
+    BOOST_REQUIRE_THROW( bind( Address( 0x1D ), "sha256", true ), std::runtime_error );
+#endif
+}
+
 static size_t rand_port = ( srand( time( nullptr ) ), 1024 + rand() % 64000 );
 
 static std::string const genesisInfoSkaleConfigTest =
@@ -2734,29 +2787,6 @@ BOOST_AUTO_TEST_CASE( mlDsaEipVectors ) {
                                  defaultPrecompiledContext ) == vector["Gas"].get< int >(),
             name );
     }
-}
-
-BOOST_AUTO_TEST_CASE( mlDsaBinding ) {
-    auto bind = []( std::string const& _addressEnd, std::string const& _name,
-                    bool _linear = false ) {
-        std::string const price = _linear ? ",\"linear\":{\"base\":3000,\"word\":0}" : "";
-        PrecompiledContractMap precompiled;
-        jsonToAccountMap( "{\"0x00000000000000000000000000000000000010" + _addressEnd +
-                              "\":{\"precompiled\":{\"name\":\"" + _name + "\"" + price + "}}}",
-            0, nullptr, &precompiled );
-        return precompiled.size();
-    };
-    BOOST_REQUIRE_EQUAL( bind( "12", "verifyMLDSA44" ), 1 );
-    BOOST_REQUIRE_EQUAL( bind( "13", "verifyMLDSA65" ), 1 );
-    BOOST_REQUIRE_EQUAL( bind( "14", "verifyMLDSA87" ), 1 );
-    BOOST_REQUIRE_THROW( bind( "16", "verifyMLDSA44" ), std::runtime_error );
-    BOOST_REQUIRE_THROW( bind( "12", "verifyMLDSA65" ), std::runtime_error );
-    BOOST_REQUIRE_THROW( bind( "12", "sha256" ), std::runtime_error );
-
-    BOOST_REQUIRE_THROW( bind( "12", "verifyMLDSA44", true ), std::runtime_error );
-    BOOST_REQUIRE_THROW( bind( "13", "verifyMLDSA65", true ), std::runtime_error );
-    BOOST_REQUIRE_THROW( bind( "14", "verifyMLDSA87", true ), std::runtime_error );
-    BOOST_REQUIRE_EQUAL( bind( "02", "sha256", true ), 1 );
 }
 
 BOOST_AUTO_TEST_CASE( bench_mlDsa,

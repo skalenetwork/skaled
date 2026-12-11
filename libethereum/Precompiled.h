@@ -228,12 +228,12 @@ private:
 
 static constexpr size_t UINT256_SIZE = 32;
 
-/// False only for an ML-DSA precompiled address while MlDsaPrecompilePatch is off.
-bool isAllowedByMlDsaPatch( Address const& _address, time_t _committedBlockTimestamp );
+/// False only for a patch-gated precompiled address while its patch is off at that timestamp.
+bool isPrecompiledEnabledWhen( Address const& _address, time_t _committedBlockTimestamp );
 
-/// @throws unless ML-DSA functions and their patch-gated addresses are bound only to each other
-/// and leave the price to the code.
-void checkMlDsaPrecompiledBinding(
+/// @throws unless patch-gated functions and their addresses are bound only to each other, and
+/// those priced in code get no linear price.
+void checkPatchGatedPrecompiledBinding(
     std::string const& _name, Address const& _address, bool _linearPrice );
 
 }  // namespace eth

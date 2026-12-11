@@ -18,8 +18,12 @@ At a high level:
 BITE2 behavior is patch-gated by `Bite2Patch` / `bite2PatchTimestamp`.
 
 When the patch is disabled:
-- BITE2-only precompiles are blocked (`submitCTX`, `encryptECIES`, `encryptTE`).
+- A call to a BITE2-only precompile (`submitCTX` at `0x1B`, `encryptECIES` at `0x1C`, `encryptTE` at
+  `0x1D`) behaves exactly like a call to an empty account, in output and in gas.
 - CTX detection is not enabled in transaction parsing.
+
+A node refuses to start if one of these names is bound to another address, or another function to
+one of these addresses.
 
 When the patch is enabled:
 - CTX parsing and processing are enabled.
