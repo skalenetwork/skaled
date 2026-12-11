@@ -1264,7 +1264,6 @@ then
                                 -DLWS_WITH_LIBEV=$LWS_WITH_LIBEV $LWS_LIBEVENT_OPTIONS ${LWS_LIBUV_OPTIONS} \
 				-DLWS_HAVE_LIBCAP=OFF -DLWS_MAX_SMP=1024 \
 				-DLWS_WITH_THREADPOOL=1 \
-				-DLWS_WITH_HTTP2=1 \
 				-DLWS_WITH_SSL=ON \
                                 -DLWS_ZLIB_INCLUDE_DIRS="$INSTALL_ROOT/include" \
                                 -DOPENSSL_INCLUDE_DIR="$INSTALL_ROOT/include" \
@@ -1277,7 +1276,6 @@ then
 			export CFLAGS=$SAVED_CFLAGS
 			#
 			#
-			#-DLWS_WITH_HTTP2=ON
 			#
 			#-DLWS_SSL_SERVER_WITH_ECDH_CERT=OFF ???
 			#-DLWS_WITH_CGI=OFF
