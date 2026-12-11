@@ -1,7 +1,7 @@
 # ML-DSA verification vectors
 
 The ACVP and Wycheproof files are used by `test/unittests/libdevcrypto/MlDsa.cpp`. Only cases that
-`dev::crypto::mldsaVerify` can run are kept: pure ML-DSA (FIPS 204 `ML-DSA.Verify`) with an empty
+`dev::crypto::mlDsaVerify` can run are kept: pure ML-DSA (FIPS 204 `ML-DSA.Verify`) with an empty
 context string. These files are minified JSON.
 
 `testeth` looks for them in this directory of the source tree it was built from. To run the binary
@@ -19,7 +19,7 @@ them.
   `context`. Kept fields: `tcId`, `parameterSet`, `pk`, `message`, `signature`, `testPassed`.
 
 This leaves 4 cases (tcId 2, 6, 40, 72), all expected to fail. No passing ACVP case has an empty
-context, so none can be expressed through `mldsaVerify`. Positive known-answer coverage comes from the
+context, so none can be expressed through `mlDsaVerify`. Positive known-answer coverage comes from the
 Wycheproof valid cases and from the sign-then-verify round trip with the library's signer.
 
 ## `wycheproof_mldsa_{44,65,87}_verify_empty_context.json`

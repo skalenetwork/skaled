@@ -46,13 +46,13 @@
 #include <libethereum/ChainParams.h>
 #include <libethereum/ClientTest.h>
 #include <libethereum/SchainPatch.h>
-#include <test/unittests/libdevcrypto/MlDsaTestHelper.h>
 #include <libskale/httpserveroverride.h>
 #include <libskutils/include/skutils/rest_call.h>
 #include <libweb3jsonrpc/AccountHolder.h>
 #include <libweb3jsonrpc/AdminEth.h>
 
 #include <test/tools/libtesteth/BtrfsTestFixture.h>
+#include <test/tools/libtesteth/MlDsaTestHelper.h>
 
 #include <libweb3jsonrpc/JsonHelper.h>
 #include "SkaledFixture.h"
@@ -5378,8 +5378,8 @@ u256 directTransactionGas(
 
 void checkMlDsaAnswers( JsonRpcFixture& _fixture, std::string const& _probe,
     MlDsaBinding const& _binding, bytes const& _input, bool _valid ) {
-    size_t const headerSize = dev::crypto::mldsaPublicKeySize( _binding.params ) +
-                              dev::crypto::mldsaSignatureSize( _binding.params );
+    size_t const headerSize = dev::crypto::mlDsaPublicKeySize( _binding.params ) +
+                              dev::crypto::mlDsaSignatureSize( _binding.params );
     size_t const messageSize = _input.size() > headerSize ? _input.size() - headerSize : 0;
     BOOST_REQUIRE_EQUAL( directTransactionGas( _fixture, _binding.address, _input ),
         directTransactionGas( _fixture, c_unboundAddress, _input ) + _binding.baseGas +
@@ -5392,9 +5392,9 @@ void checkMlDsaAnswers( JsonRpcFixture& _fixture, std::string const& _probe,
     auto word = [&]( size_t _index ) {
         return u256( h256( bytesConstRef( &probeResult ).cropped( 32 * _index, 32 ) ) );
     };
-    BOOST_REQUIRE( word( 1 ) == 1 );
-    BOOST_REQUIRE( word( 2 ) == 32 );
-    BOOST_REQUIRE( word( 3 ) == expected );
+    BOOST_REQUIRE_EQUAL( word( 1 ), 1 );
+    BOOST_REQUIRE_EQUAL( word( 2 ), 32 );
+    BOOST_REQUIRE_EQUAL( word( 3 ), expected );
 }
 
 void checkMlDsaLooksUnbound( JsonRpcFixture& _fixture, std::string const& _probe,
@@ -5455,7 +5455,7 @@ BOOST_AUTO_TEST_CASE( mlDsaPrecompiledActivation ) {
         fixture.client->blockInfo( LatestBlock ).timestamp(), activationTimestamp );
 
     for ( auto const& binding : c_mlDsaBindings ) {
-        bytes const valid = mldsaWycheproofBaseline( binding.params ).precompiledInput();
+        bytes const valid = mlDsaWycheproofBaseline( binding.params ).precompiledInput();
         checkMlDsaAnswers( fixture, probe, binding, valid, true );
         bytes invalid = valid;
         invalid.back() ^= 0x01;

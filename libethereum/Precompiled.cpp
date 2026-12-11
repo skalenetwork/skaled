@@ -60,6 +60,7 @@
 
 #include <skutils/console_colors.h>
 
+#include <array>
 #include <exception>
 #include <functional>
 #include <sstream>
@@ -959,18 +960,18 @@ constexpr int64_t c_mlDsa87BaseGas = 13500;
 constexpr int64_t c_mlDsaMessageWordGas = 6;
 
 std::pair< bool, bytes > verifyMlDsa( dev::crypto::MlDsaParams _params, bytesConstRef _in ) {
-    size_t const keySize = dev::crypto::mldsaPublicKeySize( _params );
-    size_t const signatureSize = dev::crypto::mldsaSignatureSize( _params );
+    size_t const keySize = dev::crypto::mlDsaPublicKeySize( _params );
+    size_t const signatureSize = dev::crypto::mlDsaSignatureSize( _params );
     bool valid = false;
     if ( _in.size() >= keySize + signatureSize )
-        valid = dev::crypto::mldsaVerify( _params, _in.cropped( 0, keySize ),
+        valid = dev::crypto::mlDsaVerify( _params, _in.cropped( 0, keySize ),
             _in.cropped( keySize + signatureSize ), _in.cropped( keySize, signatureSize ) );
     return { true, toBigEndian( u256( valid ? 1 : 0 ) ) };
 }
 
 bigint mlDsaGas( dev::crypto::MlDsaParams _params, bigint const& _baseGas, size_t _inputSize ) {
     size_t const headerSize =
-        dev::crypto::mldsaPublicKeySize( _params ) + dev::crypto::mldsaSignatureSize( _params );
+        dev::crypto::mlDsaPublicKeySize( _params ) + dev::crypto::mlDsaSignatureSize( _params );
     bigint const messageSize = _inputSize > headerSize ? _inputSize - headerSize : 0;
     return _baseGas + c_mlDsaMessageWordGas * ( ( messageSize + 31 ) / 32 );
 }
@@ -1589,28 +1590,35 @@ ETH_REGISTER_PRECOMPILED( getIMABLSPublicKey )( bytesConstRef, const Precompiled
 #endif
 
 struct MlDsaBinding {
-    std::string name;
+    char const* name;
     Address address;
 };
 
-std::vector< MlDsaBinding > const& mlDsaBindings() {
-    static const std::vector< MlDsaBinding > bindings = { { "verifyMLDSA44", Address( 0x1012 ) },
-        { "verifyMLDSA65", Address( 0x1013 ) }, { "verifyMLDSA87", Address( 0x1014 ) } };
+std::array< MlDsaBinding, 3 > const& mlDsaBindings() {
+    static const std::array bindings = {
+        MlDsaBinding{ "verifyMLDSA44", Address( 0x1012 ) },
+        MlDsaBinding{ "verifyMLDSA65", Address( 0x1013 ) },
+        MlDsaBinding{ "verifyMLDSA87", Address( 0x1014 ) },
+    };
     return bindings;
 }
 
 }  // namespace
 
-bool dev::eth::isActiveMLDsaPrecompiled(
-    Address const& _address, time_t _committedBlockTimestamp ) {
+bool dev::eth::isAllowedByMlDsaPatch( Address const& _address, time_t _committedBlockTimestamp ) {
     for ( auto const& binding : mlDsaBindings() )
         if ( binding.address == _address )
             return MlDsaPrecompilePatch::isEnabledWhen( _committedBlockTimestamp );
     return true;
 }
 
-void dev::eth::checkMlDsaPrecompiledBinding( std::string const& _name, Address const& _address ) {
-    for ( auto const& binding : mlDsaBindings() )
-        if ( ( _name == binding.name ) != ( _address == binding.address ) )
+void dev::eth::checkMlDsaPrecompiledBinding(
+    std::string const& _name, Address const& _address, bool _linearPrice ) {
+    for ( auto const& binding : mlDsaBindings() ) {
+        bool const sameName = _name == binding.name;
+        if ( sameName != ( _address == binding.address ) )
             BOOST_THROW_EXCEPTION( std::runtime_error( "Wrong address for precompiled " + _name ) );
+        if ( sameName && _linearPrice )
+            BOOST_THROW_EXCEPTION( std::runtime_error( "Linear price not allowed for " + _name ) );
+    }
 }

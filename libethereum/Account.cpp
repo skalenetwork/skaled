@@ -220,7 +220,7 @@ AccountMap dev::eth::jsonToAccountMap( std::string const& _json, u256 const& _de
 #endif
             if ( o_precompiled && accountMaskJson.count( c_precompiled ) ) {
                 js::mObject p = accountMaskJson.at( c_precompiled ).get_obj();
-                checkMlDsaPrecompiledBinding( p.at( "name" ).get_str(), a );
+                checkMlDsaPrecompiledBinding( p.at( "name" ).get_str(), a, p.contains( "linear" ) );
                 o_precompiled->insert( make_pair( a, createPrecompiledContract( p ) ) );
             }
 #ifdef FAIR

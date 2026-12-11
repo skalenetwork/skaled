@@ -369,7 +369,7 @@ void Executive::initAccessSets() {
     }
 
     for ( auto const& addr : m_chainParams.precompiledAddresses() ) {
-        if ( isActiveMLDsaPrecompiled( addr, m_envInfo.committedBlockTimestamp() ) )
+        if ( isAllowedByMlDsaPatch( addr, m_envInfo.committedBlockTimestamp() ) )
             m_accessSets->accessedAddresses.insert( addr );
     }
 
@@ -422,7 +422,7 @@ bool Executive::call( CallParameters const& _p, u256 const& _gasPrice, Address c
         m_chainParams.isPrecompiled( _p.codeAddress, m_envInfo.number() ) &&
         m_chainParams.precompiledExecutionAllowedFrom(
             _p.codeAddress, _p.senderAddress, m_readOnly ) &&
-        isActiveMLDsaPrecompiled( _p.codeAddress, m_envInfo.committedBlockTimestamp() );
+        isAllowedByMlDsaPatch( _p.codeAddress, m_envInfo.committedBlockTimestamp() );
 #ifdef BITE
     if ( accessAsPrecompiled && !Bite2Patch::isEnabledInWorkingBlock() &&
          isBite2OnlyPrecompiled( _p.codeAddress ) )

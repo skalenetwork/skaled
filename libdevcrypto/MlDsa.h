@@ -29,12 +29,12 @@ namespace crypto {
 
 enum class MlDsaParams { MlDsa44, MlDsa65, MlDsa87 };
 
-size_t mldsaPublicKeySize( MlDsaParams _params );
-size_t mldsaSignatureSize( MlDsaParams _params );
+size_t mlDsaPublicKeySize( MlDsaParams _params );
+size_t mlDsaSignatureSize( MlDsaParams _params );
 
 /// Pure ML-DSA.Verify with an empty context; false for wrong sizes or malformed input.
-bool mldsaVerify( MlDsaParams _params, bytesConstRef _publicKey, bytesConstRef _message,
-    bytesConstRef _signature ) noexcept;
+[[nodiscard]] bool mlDsaVerify( MlDsaParams _params, bytesConstRef _publicKey,
+    bytesConstRef _message, bytesConstRef _signature ) noexcept;
 
 }  // namespace crypto
 }  // namespace dev

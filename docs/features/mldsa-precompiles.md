@@ -32,8 +32,8 @@ Always 32 bytes, and the call succeeds unless it runs out of gas:
 ## Gas
 
 `base + 6 * ceil(messageLength / 32)`, where `messageLength` is the input length minus the public key
-and signature sizes, or zero for a shorter input. The price is computed in code; config entries must not
-set `linear`.
+and signature sizes, or zero for a shorter input. The price is computed in code; a node refuses to start
+if a config entry for one of these functions sets `linear`.
 
 ## Activation
 
