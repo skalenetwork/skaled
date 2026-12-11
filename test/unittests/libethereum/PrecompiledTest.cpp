@@ -33,6 +33,7 @@
 #include <libethcore/BITECommon.h>
 #endif
 #include <libethereum/TransactionQueue.h>
+#include <test/tools/libtesteth/MlDsaTestHelper.h>
 #include <test/tools/libtesteth/TestHelper.h>
 #include <boost/test/unit_test.hpp>
 #ifndef FAIR
@@ -41,6 +42,8 @@
 #include <libethereum/SchainPatch.h>
 
 #include <secp256k1_sha256.h>
+
+#include <random>
 
 using namespace std;
 using namespace dev;
@@ -2598,5 +2601,187 @@ BOOST_AUTO_TEST_CASE( calculateFileHash ) {
 
 BOOST_AUTO_TEST_SUITE_END()
 #endif
+
+BOOST_AUTO_TEST_SUITE_END()
+
+BOOST_FIXTURE_TEST_SUITE( MlDsaPrecompiledTests, TestOutputHelperFixture )
+
+namespace {
+struct MlDsaPrecompiled {
+    std::string name;
+    dev::crypto::MlDsaParams params;
+    bigint baseGas;
+
+    size_t headerSize() const {
+        return dev::crypto::mlDsaPublicKeySize( params ) +
+               dev::crypto::mlDsaSignatureSize( params );
+    }
+};
+
+const std::vector< MlDsaPrecompiled > c_mlDsaPrecompileds = {
+    { "verifyMLDSA44", dev::crypto::MlDsaParams::MlDsa44, 6500 },
+    { "verifyMLDSA65", dev::crypto::MlDsaParams::MlDsa65, 9000 },
+    { "verifyMLDSA87", dev::crypto::MlDsaParams::MlDsa87, 13500 },
+};
+
+bytes mlDsaOutput( bool _valid ) {
+    bytes output( 32, 0 );
+    output.back() = _valid ? 1 : 0;
+    return output;
+}
+
+void checkMlDsaCall( MlDsaPrecompiled const& _p, bytes const& _in, bool _valid ) {
+    auto const result =
+        PrecompiledRegistrar::executor( _p.name )( ref( _in ), defaultPrecompiledContext );
+    BOOST_REQUIRE( result.first );
+    BOOST_REQUIRE_EQUAL( toHex( result.second ), toHex( mlDsaOutput( _valid ) ) );
+}
+}  // namespace
+
+BOOST_AUTO_TEST_CASE( mlDsaPricer ) {
+    ChainParams chainParams;
+    for ( auto const& p : c_mlDsaPrecompileds ) {
+        auto const& pricer = PrecompiledRegistrar::pricer( p.name );
+        auto price = [&]( size_t _inputSize ) {
+            bytes const in( _inputSize );
+            return pricer( ref( in ), chainParams, defaultPrecompiledContext );
+        };
+        BOOST_REQUIRE_EQUAL( price( 0 ), p.baseGas );
+        BOOST_REQUIRE_EQUAL( price( p.headerSize() - 1 ), p.baseGas );
+        BOOST_REQUIRE_EQUAL( price( p.headerSize() ), p.baseGas );
+        BOOST_REQUIRE_EQUAL( price( p.headerSize() + 1 ), p.baseGas + 6 );
+        BOOST_REQUIRE_EQUAL( price( p.headerSize() + 32 ), p.baseGas + 6 );
+        BOOST_REQUIRE_EQUAL( price( p.headerSize() + 33 ), p.baseGas + 12 );
+        BOOST_REQUIRE_EQUAL( price( p.headerSize() + 1000 ), p.baseGas + 6 * 32 );
+    }
+}
+
+BOOST_AUTO_TEST_CASE( mlDsaValidSignature ) {
+    for ( auto const& p : c_mlDsaPrecompileds ) {
+        for ( size_t messageSize : { 0, 32, 1000 } ) {
+            auto const signedMessage = mlDsaSign( p.params, bytes( messageSize, 0x5a ) );
+            checkMlDsaCall( p, signedMessage.precompiledInput(), true );
+        }
+        checkMlDsaCall( p, mlDsaWycheproofBaseline( p.params ).precompiledInput(), true );
+    }
+}
+
+BOOST_AUTO_TEST_CASE( mlDsaInvalidSignature ) {
+    for ( auto const& p : c_mlDsaPrecompileds ) {
+        bytes const valid = mlDsaSign( p.params, bytes( 32, 0x5a ) ).precompiledInput();
+        for ( size_t position : { size_t( 0 ), p.headerSize() - 1, valid.size() - 1 } ) {
+            bytes changed = valid;
+            changed[position] ^= 0x01;
+            checkMlDsaCall( p, changed, false );
+        }
+        bytes extended = valid;
+        extended.push_back( 0 );
+        checkMlDsaCall( p, extended, false );
+        checkMlDsaCall( p, bytes( valid.begin(), valid.end() - 1 ), false );
+    }
+}
+
+BOOST_AUTO_TEST_CASE( mlDsaWrongParameterSet ) {
+    bytes const input44 = mlDsaSign( dev::crypto::MlDsaParams::MlDsa44, {} ).precompiledInput();
+    checkMlDsaCall( c_mlDsaPrecompileds[1], input44, false );
+    checkMlDsaCall( c_mlDsaPrecompileds[2], input44, false );
+}
+
+BOOST_AUTO_TEST_CASE( mlDsaShortInput ) {
+    for ( auto const& p : c_mlDsaPrecompileds )
+        for ( size_t size : { size_t( 0 ), size_t( 1 ), p.headerSize() - 1 } )
+            checkMlDsaCall( p, bytes( size, 0xff ), false );
+}
+
+BOOST_AUTO_TEST_CASE( mlDsaAllZeros ) {
+    for ( auto const& p : c_mlDsaPrecompileds )
+        for ( size_t messageSize : { 0, 32 } )
+            checkMlDsaCall( p, bytes( p.headerSize() + messageSize, 0 ), false );
+}
+
+BOOST_AUTO_TEST_CASE( mlDsaRandomInput ) {
+    std::mt19937 gen( 2026 );
+    for ( auto const& p : c_mlDsaPrecompileds )
+        for ( int i = 0; i < 50; ++i ) {
+            bytes in( std::uniform_int_distribution< size_t >( 0, p.headerSize() + 100 )( gen ) );
+            for ( auto& b : in )
+                b = static_cast< uint8_t >( gen() );
+            checkMlDsaCall( p, in, false );
+        }
+}
+
+BOOST_AUTO_TEST_CASE( mlDsaEipVectors ) {
+    ChainParams chainParams;
+    auto const vectors = mlDsaLoadVectors( "eip8355_test_vectors.json" );
+    BOOST_REQUIRE_EQUAL( vectors.size(), 60 );
+    for ( auto const& vector : vectors ) {
+        std::string const name = vector["Name"].get< std::string >();
+        // Only the short-input case names no parameter set; the EIP runs it on ML-DSA-44.
+        size_t index = 0;
+        if ( name.find( "mldsa_65" ) != std::string::npos )
+            index = 1;
+        else if ( name.find( "mldsa_87" ) != std::string::npos )
+            index = 2;
+        std::string const& precompiled = c_mlDsaPrecompileds[index].name;
+        bytes const in = fromHex( vector["Input"].get< std::string >() );
+
+        auto const result =
+            PrecompiledRegistrar::executor( precompiled )( ref( in ), defaultPrecompiledContext );
+        BOOST_CHECK_MESSAGE(
+            result.first && toHex( result.second ) == vector["Expected"].get< std::string >(),
+            name );
+        BOOST_CHECK_MESSAGE( PrecompiledRegistrar::pricer( precompiled )( ref( in ), chainParams,
+                                 defaultPrecompiledContext ) == vector["Gas"].get< int >(),
+            name );
+    }
+}
+
+BOOST_AUTO_TEST_CASE( mlDsaBinding ) {
+    auto bind = []( std::string const& _addressEnd, std::string const& _name,
+                    bool _linear = false ) {
+        std::string const price = _linear ? ",\"linear\":{\"base\":3000,\"word\":0}" : "";
+        PrecompiledContractMap precompiled;
+        jsonToAccountMap( "{\"0x00000000000000000000000000000000000010" + _addressEnd +
+                              "\":{\"precompiled\":{\"name\":\"" + _name + "\"" + price + "}}}",
+            0, nullptr, &precompiled );
+        return precompiled.size();
+    };
+    BOOST_REQUIRE_EQUAL( bind( "12", "verifyMLDSA44" ), 1 );
+    BOOST_REQUIRE_EQUAL( bind( "13", "verifyMLDSA65" ), 1 );
+    BOOST_REQUIRE_EQUAL( bind( "14", "verifyMLDSA87" ), 1 );
+    BOOST_REQUIRE_THROW( bind( "16", "verifyMLDSA44" ), std::runtime_error );
+    BOOST_REQUIRE_THROW( bind( "12", "verifyMLDSA65" ), std::runtime_error );
+    BOOST_REQUIRE_THROW( bind( "12", "sha256" ), std::runtime_error );
+
+    BOOST_REQUIRE_THROW( bind( "12", "verifyMLDSA44", true ), std::runtime_error );
+    BOOST_REQUIRE_THROW( bind( "13", "verifyMLDSA65", true ), std::runtime_error );
+    BOOST_REQUIRE_THROW( bind( "14", "verifyMLDSA87", true ), std::runtime_error );
+    BOOST_REQUIRE_EQUAL( bind( "02", "sha256", true ), 1 );
+}
+
+BOOST_AUTO_TEST_CASE( bench_mlDsa,
+    *ut::label( "bench" ) * boost::unit_test::precondition( dev::test::run_not_express ) ) {
+    if ( !Options::get().all ) {
+        std::cout << "Skipping benchmark test because --all option is not specified.\n";
+        return;
+    }
+    auto nsPerCall = []( std::string const& _name, bytes const& _in, int _n ) {
+        auto const& exec = PrecompiledRegistrar::executor( _name );
+        Timer timer;
+        for ( int i = 0; i < _n; ++i )
+            exec( ref( _in ), defaultPrecompiledContext );
+        return std::chrono::duration_cast< std::chrono::nanoseconds >( timer.duration() / _n )
+            .count();
+    };
+    auto const ecrecoverNs =
+        nsPerCall( "ecrecover", fromHex( PrecompiledTests::ecrecoverTests[0].input ), 10000 );
+    std::cout << "ecrecover: " << ecrecoverNs << " ns = 3000 gas\n";
+    for ( auto const& p : c_mlDsaPrecompileds ) {
+        auto const ns =
+            nsPerCall( p.name, mlDsaSign( p.params, bytes( 32, 0x5a ) ).precompiledInput(), 2000 );
+        std::cout << p.name << ": " << ns << " ns = " << 3000 * ns / ecrecoverNs
+                  << " gas at the ecrecover rate, priced " << p.baseGas + 6 << "\n";
+    }
+}
 
 BOOST_AUTO_TEST_SUITE_END()

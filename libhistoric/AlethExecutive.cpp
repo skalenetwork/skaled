@@ -159,7 +159,8 @@ bool AlethExecutive::call(
     m_savepoint = m_s.savepoint();
 
 
-    if ( m_chainParams.isPrecompiled( _p.codeAddress, m_envInfo.number() ) ) {
+    if ( m_chainParams.isPrecompiled( _p.codeAddress, m_envInfo.number() ) &&
+         isAllowedByMlDsaPatch( _p.codeAddress, m_envInfo.committedBlockTimestamp() ) ) {
         // Empty RIPEMD contract needs to be deleted even in case of OOG
         // because of the anomaly on the main net caused by buggy behavior by both Geth and Parity
         // https://github.com/ethereum/go-ethereum/pull/3341/files#diff-2433aa143ee4772026454b8abd76b9dd
