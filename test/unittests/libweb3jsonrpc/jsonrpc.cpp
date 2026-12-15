@@ -4337,9 +4337,14 @@ BOOST_AUTO_TEST_CASE( doDbCompactionDebugCall ) {
     fixture.rpcClient->debug_doBlocksDbCompaction();
 }
 
+namespace {
+std::string mlDsaConfig( time_t _patchTimestamp );
+}  // namespace
+
 BOOST_AUTO_TEST_CASE( debugGetPatchTimestamps ) {
     Json::Value configJson;
-    Json::Reader().parse( c_genesisConfigString, configJson );
+    // Every patch gets a timestamp, and MlDsaPrecompilePatch then needs its bindings.
+    Json::Reader().parse( mlDsaConfig( 0 ), configJson );
 
     // indexed by enum int value
     std::vector< size_t > patchTimestamps;
@@ -5327,14 +5332,13 @@ const std::string c_staticCallProbeCode =
     "0x603680600b6000396000f3602036038060206000375a600060008360006000355afa5a906020529003600052"
     "503d60405260006060523d600060603e60806000f3";
 
-std::string mlDsaConfig( bool _withBindings, time_t _patchTimestamp ) {
+std::string mlDsaConfig( time_t _patchTimestamp ) {
     Json::Value ret;
     Json::Reader().parse( c_genesisConfigString, ret );
-    if ( _withBindings )
-        for ( auto const& binding : c_mlDsaBindings ) {
-            ret["accounts"][binding.address]["precompiled"]["name"] = binding.name;
-            ret["accounts"][binding.address]["precompiled"]["startingBlock"] = "0x0";
-        }
+    for ( auto const& binding : c_mlDsaBindings ) {
+        ret["accounts"][binding.address]["precompiled"]["name"] = binding.name;
+        ret["accounts"][binding.address]["precompiled"]["startingBlock"] = "0x0";
+    }
     ret["skaleConfig"]["sChain"]["berlinForkPatchTimestamp"] = 1;
     if ( _patchTimestamp )
         ret["skaleConfig"]["sChain"]["mlDsaPrecompilePatchTimestamp"] =
@@ -5416,15 +5420,7 @@ void checkMlDsaTransactionsLookUnbound( JsonRpcFixture& _fixture ) {
 }  // namespace
 
 BOOST_AUTO_TEST_CASE( mlDsaPrecompiledWithoutPatch ) {
-    JsonRpcFixture fixture( mlDsaConfig( true, 0 ) );
-    dev::eth::simulateMining( *( fixture.client ), 20 );
-    std::string const probe = deployStaticCallProbe( fixture );
-    checkMlDsaLooksUnbound( fixture, probe );
-    checkMlDsaTransactionsLookUnbound( fixture );
-}
-
-BOOST_AUTO_TEST_CASE( mlDsaPrecompiledWithoutBindings ) {
-    JsonRpcFixture fixture( mlDsaConfig( false, 1 ) );
+    JsonRpcFixture fixture( mlDsaConfig( 0 ) );
     dev::eth::simulateMining( *( fixture.client ), 20 );
     std::string const probe = deployStaticCallProbe( fixture );
     checkMlDsaLooksUnbound( fixture, probe );
@@ -5433,7 +5429,7 @@ BOOST_AUTO_TEST_CASE( mlDsaPrecompiledWithoutBindings ) {
 
 BOOST_AUTO_TEST_CASE( mlDsaPrecompiledActivation ) {
     time_t const activationTimestamp = time( nullptr ) + 30;
-    JsonRpcFixture fixture( mlDsaConfig( true, activationTimestamp ) );
+    JsonRpcFixture fixture( mlDsaConfig( activationTimestamp ) );
     dev::eth::simulateMining( *( fixture.client ), 20 );
     std::string const probe = deployStaticCallProbe( fixture );
     checkMlDsaLooksUnbound( fixture, probe );

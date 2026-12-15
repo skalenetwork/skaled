@@ -237,5 +237,9 @@ bool isPrecompiledEnabledAtTimestamp( Address const& _address, time_t _committed
 void checkMlDsaPrecompiledBinding(
     std::string const& _name, Address const& _address, bool _linearPrice );
 
+/// @throws if a patch has a timestamp while a precompiled contract it enables is not bound.
+/// Currently only the ML-DSA precompiled contracts are checked.
+void checkPatchGatedPrecompiledsAreBound( ChainOperationParams const& _chainParams );
+
 }  // namespace eth
 }  // namespace dev

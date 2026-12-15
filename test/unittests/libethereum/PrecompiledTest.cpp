@@ -2759,6 +2759,33 @@ BOOST_AUTO_TEST_CASE( mlDsaBinding ) {
     BOOST_REQUIRE_EQUAL( bind( "02", "sha256", true ), 1 );
 }
 
+BOOST_AUTO_TEST_CASE( mlDsaPatchNeedsBindings ) {
+    using Bindings = std::map< std::string, std::string >;
+    Bindings const allBindings = {
+        { "0x0000000000000000000000000000000000001012", "verifyMLDSA44" },
+        { "0x0000000000000000000000000000000000001013", "verifyMLDSA65" },
+        { "0x0000000000000000000000000000000000001014", "verifyMLDSA87" },
+    };
+    auto load = []( Bindings const& _bindings, time_t _patchTimestamp ) {
+        Json::Value config;
+        Json::Reader().parse( PrecompiledTests::genesisInfoSkaleConfigTest, config );
+        for ( auto const& binding : _bindings )
+            config["accounts"][binding.first]["precompiled"]["name"] = binding.second;
+        config["skaleConfig"]["sChain"]["mlDsaPrecompilePatchTimestamp"] =
+            static_cast< Json::Int64 >( _patchTimestamp );
+        ChainParams().loadConfig( Json::FastWriter().write( config ) );
+    };
+    BOOST_REQUIRE_NO_THROW( load( {}, 0 ) );
+    BOOST_REQUIRE_NO_THROW( load( allBindings, 0 ) );
+    BOOST_REQUIRE_NO_THROW( load( allBindings, 1 ) );
+    BOOST_REQUIRE_THROW( load( {}, 1 ), std::runtime_error );
+    for ( auto const& unbound : allBindings ) {
+        Bindings bindings = allBindings;
+        bindings.erase( unbound.first );
+        BOOST_REQUIRE_THROW( load( bindings, 1 ), std::runtime_error );
+    }
+}
+
 BOOST_AUTO_TEST_CASE( bench_mlDsa,
     *ut::label( "bench" ) * boost::unit_test::precondition( dev::test::run_not_express ) ) {
     if ( !Options::get().all ) {

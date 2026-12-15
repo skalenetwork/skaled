@@ -54,6 +54,9 @@ Each chain binds the functions in its config:
 The patch gates the three addresses, so a node refuses to start if one of these names is bound to
 another address, or another function to one of these addresses.
 
+A node also refuses to start if `mlDsaPrecompilePatchTimestamp` is set (not zero) while one of the
+three bindings is missing, so the timestamp must not reach a config before the bindings do.
+
 The bindings must reach a node only after its binary supports these names, because a node refuses to
 start with an unknown precompiled name.
 

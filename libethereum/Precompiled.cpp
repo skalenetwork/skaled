@@ -60,6 +60,7 @@
 
 #include <skutils/console_colors.h>
 
+#include <algorithm>
 #include <array>
 #include <exception>
 #include <functional>
@@ -1622,5 +1623,18 @@ void dev::eth::checkMlDsaPrecompiledBinding(
             BOOST_THROW_EXCEPTION( std::runtime_error( "Wrong address for precompiled " + _name ) );
         if ( sameName && _linearPrice )
             BOOST_THROW_EXCEPTION( std::runtime_error( "Linear price not allowed for " + _name ) );
+    }
+}
+
+void dev::eth::checkPatchGatedPrecompiledsAreBound( ChainOperationParams const& _chainParams ) {
+    if ( !_chainParams.getPatchTimestamp( SchainPatchEnum::MlDsaPrecompilePatch ) )
+        return;
+    auto const& bound = _chainParams.precompiledAddresses();
+    for ( auto const& binding : mlDsaBindings() ) {
+        if ( std::ranges::find( bound, binding.address ) != bound.end() )
+            continue;
+        std::string const name( binding.name );
+        BOOST_THROW_EXCEPTION(
+            std::runtime_error( "MlDsaPrecompilePatch is set, but " + name + " is not bound" ) );
     }
 }
