@@ -1625,8 +1625,8 @@ std::unique_ptr< dev::Logger > SkaleServerOverride::getLoggerFromMethodTraceVerb
         return nullptr;
 
     // print special
-    if ( strMethod.find( "admin_" ) == 0 || strMethod.find( "miner_" ) == 0 ||
-         strMethod.find( "personal_" ) == 0 || strMethod.find( "debug_" ) ) {
+    if ( strMethod.starts_with( "admin_" ) || strMethod.starts_with( "miner_" ) ||
+         strMethod.starts_with( "personal_" ) || strMethod.starts_with( "debug_" ) ) {
         return std::make_unique< dev::Logger >( m_loggerDebug );
     }
 

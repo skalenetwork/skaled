@@ -4520,6 +4520,24 @@ BOOST_AUTO_TEST_CASE( setSchainExitTime_rejects_malformed_params_from_remote_ori
     clearSchainExitTime( fixture );
 }
 
+BOOST_AUTO_TEST_CASE( special_rpc_trace_selects_special_methods ) {
+    SkaleServerOverride server(
+        std::make_shared< ChainParams >(), nullptr, SkaleServerOverride::opts_t() );
+    BOOST_REQUIRE( !server.getLoggerFromMethodTraceVerbosity( "admin_peers" ) );
+
+    server.opts_.isTraceSpecialCalls_ = true;
+    for ( const char* method :
+        { "admin_peers", "miner_start", "personal_listAccounts", "debug_getVersion" } )
+        BOOST_CHECK_MESSAGE( server.getLoggerFromMethodTraceVerbosity( method ), method );
+    for ( const char* method :
+        { "eth_call", "eth_blockNumber", "net_version", "skale_stats", "eth_debug_" } )
+        BOOST_CHECK_MESSAGE( !server.getLoggerFromMethodTraceVerbosity( method ), method );
+
+    server.opts_.isTraceCalls_ = true;
+    BOOST_CHECK( server.getLoggerFromMethodTraceVerbosity( "eth_call" ) );
+    BOOST_CHECK( !server.getLoggerFromMethodTraceVerbosity( "skale_stats" ) );
+}
+
 // Sends a request body as is and returns what the server answered. The HTTP client reports
 // every status other than 2xx as an exception whose message is the answer body.
 static string postRawHttp( JsonRpcFixture& fixture, const string& body, bool& isHttpError ) {

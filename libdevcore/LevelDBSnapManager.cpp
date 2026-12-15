@@ -116,9 +116,8 @@ void LevelDBSnapManager::createNewSnap(
         oldSnaps.emplace( oldSnap->getInstanceId(), oldSnap );
     }
 }
-const std::shared_ptr< LevelDBSnap >& LevelDBSnapManager::getLastBlockSnap() const {
-    // read lock briefly to make no snap is concurrently created.
-    // Note: shared pointer is not thread safe
+std::shared_ptr< LevelDBSnap > LevelDBSnapManager::getLastBlockSnap() const {
+    // the copy is made under the lock, createNewSnap() replaces the pointer
     std::shared_lock< std::shared_mutex > lock( m_snapMutex );
     return m_lastBlockSnap;
 }
