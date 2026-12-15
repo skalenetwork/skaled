@@ -211,6 +211,7 @@ void validateConfigJson( js::mObject const& _obj ) {
             { "unsafe-transactions", { { js::bool_type }, JsonFieldPresence::Optional } },
             { "max-connections", { { js::int_type }, JsonFieldPresence::Optional } },
             { "max-http-queues", { { js::int_type }, JsonFieldPresence::Optional } },
+            { "max-request-size", { { js::int_type }, JsonFieldPresence::Optional } },
             { "ws-mode", { { js::str_type }, JsonFieldPresence::Optional } },
             { "ws-log", { { js::str_type }, JsonFieldPresence::Optional } },
             { "log-value-size-limit", { { js::int_type }, JsonFieldPresence::Optional } },

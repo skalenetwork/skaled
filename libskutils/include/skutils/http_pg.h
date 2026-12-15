@@ -51,6 +51,8 @@ class request_site : public proxygen::RequestHandler {
     std::string m_strLogPrefix;
     size_t m_bodyPartNumber = 0;
     std::string m_strBody;
+    bool m_isRejected = false;  // an error answer was already sent, the rest of the request is
+                                // ignored
 
 public:
     std::string m_httpMethod, m_origin, m_path, m_dstAddress_;
@@ -72,7 +74,12 @@ public:
 
 private:
     void sendHttpResponse( bool isBinary, const std::vector< uint8_t >& vecBytes,
-        const std::string& jsonString ) noexcept;
+        const std::string& jsonString, uint16_t httpStatus = 200,
+        const char* httpStatusText = "OK" ) noexcept;
+    // answers with a JSON RPC "invalid request" error and drops everything else that arrives for
+    // this request
+    void rejectRequest(
+        uint16_t httpStatus, const char* httpStatusText, const std::string& message ) noexcept;
 
     skutils::result_of_http_request_rapid createRapidJsonError(
         int code, const std::string& id, const std::string& message ) noexcept;
