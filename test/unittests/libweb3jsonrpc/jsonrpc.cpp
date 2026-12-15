@@ -47,6 +47,7 @@
 #include <libethereum/ClientTest.h>
 #include <libethereum/SchainPatch.h>
 #include <libskale/httpserveroverride.h>
+#include <libskutils/include/skutils/json_limits.h>
 #include <libskutils/include/skutils/rest_call.h>
 #include <libweb3jsonrpc/AccountHolder.h>
 #include <libweb3jsonrpc/AdminEth.h>
@@ -3364,6 +3365,49 @@ BOOST_AUTO_TEST_CASE( logs ) {
     BOOST_REQUIRE( logs.isArray() );
     BOOST_REQUIRE_EQUAL( logs.size(), 24 );
 
+    // 11 many addresses and many topics at every position (64^4 combinations), all logs match
+    auto logs10 = logs;
+    Json::Value bigFilter;
+    bigFilter["fromBlock"] = 3;
+    bigFilter["toBlock"] = 26;
+    bigFilter["address"] = Json::Value( Json::arrayValue );
+    bigFilter["topics"] = Json::Value( Json::arrayValue );
+    for ( unsigned i = 0; i < 64; ++i ) {
+        bigFilter["address"].append( i == 0 ? contractAddress : toJS( Address( 0x1000 + i ) ) );
+        for ( unsigned position = 0; position < 3; ++position )
+            bigFilter["topics"][position].append( u256_to_js( dev::u256( i ) ) );
+    }
+    logs = fixture.rpcClient->eth_getLogs( bigFilter );
+    BOOST_REQUIRE_EQUAL( logs10, logs );
+
+    // 12 the same without the address of the contract: nothing matches
+    bigFilter["address"][0] = toJS( Address( 0x1000 ) );
+    logs = fixture.rpcClient->eth_getLogs( bigFilter );
+    BOOST_REQUIRE( logs.isArray() );
+    BOOST_REQUIRE_EQUAL( logs.size(), 0 );
+
+    // 13 filters are limited in size, for eth_getLogs and eth_newFilter alike
+    Json::Value tooBigFilter;
+    tooBigFilter["fromBlock"] = 3;
+    tooBigFilter["toBlock"] = 26;
+    tooBigFilter["address"] = Json::Value( Json::arrayValue );
+    for ( unsigned i = 0; i <= LogFilter::c_maxAddresses; ++i )
+        tooBigFilter["address"].append( toJS( Address( 0x1000 + i ) ) );
+    for ( bool isNewFilter : { false, true } ) {
+        try {
+            if ( isNewFilter )
+                fixture.rpcClient->eth_newFilter( tooBigFilter );
+            else
+                fixture.rpcClient->eth_getLogs( tooBigFilter );
+            BOOST_FAIL( "Exception expected." );
+        } catch ( jsonrpc::JsonRpcException const& ex ) {
+            BOOST_REQUIRE_MESSAGE(
+                ex.GetMessage().find( "Filter is too big" ) != string::npos, ex.GetMessage() );
+        }
+    }
+
+    logs = logs10;
+
     Json::Value filterReq;
     filterReq["fromBlock"] = 3;
     filterReq["toBlock"] = 26;
@@ -4476,6 +4520,96 @@ BOOST_AUTO_TEST_CASE( setSchainExitTime_rejects_malformed_params_from_remote_ori
     clearSchainExitTime( fixture );
 }
 
+// Sends a request body as is and returns what the server answered. The HTTP client reports
+// every status other than 2xx as an exception whose message is the answer body.
+static string postRawHttp( JsonRpcFixture& fixture, const string& body, bool& isHttpError ) {
+    string answer;
+    isHttpError = false;
+    try {
+        fixture.httpClient->SendRPCMessage( body, answer );
+    } catch ( jsonrpc::JsonRpcException const& ex ) {
+        isHttpError = true;
+        answer = ex.GetMessage();
+    }
+    return answer;
+}
+
+// Nesting tens of thousands of levels deep overflows the stack of the thread handling a request
+BOOST_AUTO_TEST_CASE( deeply_nested_json_is_rejected ) {
+    JsonRpcFixture fixture;
+    const size_t maxDepth = skutils::json_limits::MAX_NESTING_DEPTH;
+    auto nested = []( size_t depth ) { return string( depth, '[' ) + string( depth, ']' ); };
+    bool isHttpError = false;
+
+    // as a batch, and inside the parameters of a single request, on both request paths
+    const vector< string > tooDeepRequests = { nested( 100000 ), nested( maxDepth + 1 ),
+        R"({"jsonrpc":"2.0","id":1,"method":"eth_getLogs","params":)" + nested( 100000 ) + "}",
+        R"({"jsonrpc":"2.0","id":1,"method":"eth_getBlockByNumber","params":)" +
+            nested( 100000 ) + "}" };
+    for ( const string& request : tooDeepRequests ) {
+        string answer = postRawHttp( fixture, request, isHttpError );
+        BOOST_REQUIRE( isHttpError );
+        BOOST_REQUIRE_MESSAGE( answer.find( "nested deeper" ) != string::npos, answer );
+        BOOST_REQUIRE_MESSAGE( answer.find( "-32600" ) != string::npos, answer );
+    }
+
+    // the deepest allowed nesting gets past the check and is refused as any other bad request
+    string answer = postRawHttp( fixture, nested( maxDepth ), isHttpError );
+    BOOST_REQUIRE( !isHttpError );
+    BOOST_REQUIRE_MESSAGE( answer.find( "nested deeper" ) == string::npos, answer );
+    BOOST_REQUIRE_MESSAGE( answer.find( "error" ) != string::npos, answer );
+
+    // brackets inside strings are data, not nesting
+    answer = postRawHttp( fixture,
+        R"({"jsonrpc":"2.0","id":1,"method":"web3_sha3","params":[")" + string( 1000, '[' ) +
+            R"("]})",
+        isHttpError );
+    BOOST_REQUIRE( !isHttpError );
+    BOOST_REQUIRE_MESSAGE( answer.find( "nested deeper" ) == string::npos, answer );
+
+    // and the server keeps working
+    BOOST_REQUIRE_NO_THROW( fixture.rpcClient->eth_blockNumber() );
+}
+
+BOOST_AUTO_TEST_CASE( oversized_request_is_rejected ) {
+    JsonRpcFixture fixture;
+    const size_t savedMaxBodySize = skutils::http_pg::pg_max_body_size_get();
+    BOOST_REQUIRE_EQUAL( savedMaxBodySize, skutils::json_limits::DEFAULT_MAX_REQUEST_SIZE );
+    // the limit is one for the process, other tests must get it back whatever happens here
+    struct MaxBodySizeRestorer {
+        size_t maxBodySize;
+        ~MaxBodySizeRestorer() { skutils::http_pg::pg_max_body_size_set( maxBodySize ); }
+    } maxBodySizeRestorer{ savedMaxBodySize };
+    const size_t maxBodySize = 64 * 1024;
+    skutils::http_pg::pg_max_body_size_set( maxBodySize );
+
+    auto requestOfSize = []( size_t size ) {
+        const string head = R"({"jsonrpc":"2.0","id":1,"method":"web3_sha3","params":["0x)";
+        const string tail = R"("]})";
+        return head + string( size - head.size() - tail.size(), 'a' ) + tail;
+    };
+    bool isHttpError = false;
+
+    string answer = postRawHttp( fixture, requestOfSize( maxBodySize ), isHttpError );
+    BOOST_CHECK( !isHttpError );
+    BOOST_CHECK_MESSAGE( answer.find( "\"result\"" ) != string::npos, answer.substr( 0, 200 ) );
+
+    for ( size_t size : { maxBodySize + 1, 10 * maxBodySize, 100 * maxBodySize } ) {
+        answer = postRawHttp( fixture, requestOfSize( size ), isHttpError );
+        BOOST_CHECK( isHttpError );
+        BOOST_CHECK_MESSAGE( answer.find( "larger than" ) != string::npos, answer );
+        BOOST_CHECK_MESSAGE( answer.find( "-32600" ) != string::npos, answer );
+    }
+
+    skutils::http_pg::pg_max_body_size_set( savedMaxBodySize );
+
+    // the same requests are accepted again, and the server keeps working
+    answer = postRawHttp( fixture, requestOfSize( 10 * maxBodySize ), isHttpError );
+    BOOST_CHECK( !isHttpError );
+    BOOST_CHECK_MESSAGE( answer.find( "\"result\"" ) != string::npos, answer.substr( 0, 200 ) );
+    BOOST_REQUIRE_NO_THROW( fixture.rpcClient->eth_blockNumber() );
+}
+
 #ifndef FAIR
 /*
 BOOST_AUTO_TEST_CASE( oracle, *boost::unit_test::disabled() ) {
@@ -5213,6 +5347,24 @@ BOOST_AUTO_TEST_CASE( eip1559RpcMethods ) {
     }
 
     BOOST_REQUIRE_NO_THROW( fixture.rpcClient->eth_feeHistory( blockCnt, "latest", percentiles ) );
+
+    // the answer holds one reward entry per block and percentile, so the number of percentiles
+    // is limited
+    Json::Value manyPercentiles = Json::Value( Json::arrayValue );
+    for ( unsigned i = 0; i < 100; ++i )
+        manyPercentiles.append( i );
+    feeHistory = fixture.rpcClient->eth_feeHistory( toJS( blockCnt ), "latest", manyPercentiles );
+    BOOST_REQUIRE_EQUAL( feeHistory["reward"].size(), blockCnt );
+    BOOST_REQUIRE_EQUAL( feeHistory["reward"][0].size(), manyPercentiles.size() );
+
+    manyPercentiles.append( 100 );
+    try {
+        fixture.rpcClient->eth_feeHistory( toJS( blockCnt ), "latest", manyPercentiles );
+        BOOST_FAIL( "Exception expected." );
+    } catch ( jsonrpc::JsonRpcException const& ex ) {
+        BOOST_REQUIRE_MESSAGE(
+            ex.GetMessage().find( "Too many reward percentiles" ) != string::npos, ex.GetMessage() );
+    }
 }
 
 BOOST_AUTO_TEST_CASE( vInTxnSignature ) {

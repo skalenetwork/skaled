@@ -104,6 +104,7 @@
 #include <time.h>
 
 #include <skutils/console_colors.h>
+#include <skutils/json_limits.h>
 #include <skutils/rest_call.h>
 #include <skutils/task_performance.h>
 #include <skutils/url.h>
@@ -1003,6 +1004,13 @@ int main( int argc, char** argv ) {
 
         addClientOption( "max-batch", po::value< size_t >()->value_name( "<count>" ),
             "Maximum count of requests in JSON RPC batch request array" );
+        std::string strMaxRequestSizeOptionDescription =
+            "Maximum size of a JSON RPC request over HTTP(S) and WS(S) in bytes, larger requests "
+            "are refused(default is " +
+            std::to_string( skutils::json_limits::DEFAULT_MAX_REQUEST_SIZE ) +
+            ", 0 means unlimited)";
+        addClientOption( "max-request-size", po::value< size_t >()->value_name( "<bytes>" ),
+            strMaxRequestSizeOptionDescription.c_str() );
 
         addClientOption( "admin", po::value< string >()->value_name( "<password>" ),
             "Specify admin session key for JSON-RPC (default: auto-generated and printed at "
@@ -1905,7 +1913,12 @@ int main( int argc, char** argv ) {
             string ret;
             while ( true ) {
                 cout << prompt;
-                getline( cin, ret );
+                if ( !getline( cin, ret ) ) {
+                    // there is no console to answer from, as when running as a service:
+                    // asking again would loop forever, so the answer is "nothing"
+                    ret.clear();
+                    break;
+                }
                 if ( acceptable.count( ret ) )
                     break;
                 cout << "Invalid response: " << ret << "\n";
@@ -2485,6 +2498,20 @@ int main( int argc, char** argv ) {
                 if ( cntInBatch < 1 )
                     cntInBatch = 1;
 
+                // First, get "max-request-size" from config.json
+                // Second, get it from command line parameter (higher priority source)
+                size_t maxRequestSize = skutils::json_limits::DEFAULT_MAX_REQUEST_SIZE;
+                if ( chainConfigParsed ) {
+                    try {
+                        maxRequestSize = joConfig["skaleConfig"]["nodeInfo"]["max-request-size"]
+                                             .get< size_t >();
+                    } catch ( ... ) {
+                        maxRequestSize = skutils::json_limits::DEFAULT_MAX_REQUEST_SIZE;
+                    }
+                }
+                if ( vm.count( "max-request-size" ) )
+                    maxRequestSize = vm["max-request-size"].as< size_t >();
+
                 // First, get "ws-mode" true/false from config.json
                 // Second, get it from command line parameter (higher priority source)
                 if ( chainConfigParsed ) {
@@ -2537,6 +2564,9 @@ int main( int argc, char** argv ) {
                 //
                 BOOST_LOG( loggerDebug )
                     << "....Max count in batch JSON RPC request...... " << cntInBatch;
+                BOOST_LOG( loggerDebug )
+                    << "....Max size of JSON RPC request............. "
+                    << ( ( maxRequestSize > 0 ) ? std::to_string( maxRequestSize ) : "unlimited" );
                 BOOST_LOG( loggerDebug )
                     << "....Parallel RPC connection acceptors........ " << cntServersStd;
                 BOOST_LOG( loggerDebug )
@@ -2647,6 +2677,10 @@ int main( int argc, char** argv ) {
                 skale_server_connector->max_http_handler_queues_ = max_http_handler_queues;
                 skale_server_connector->is_async_http_transfer_mode_ = is_async_http_transfer_mode;
                 skale_server_connector->maxCountInBatchJsonRpcRequest_ = cntInBatch;
+                // both have to be set before the servers start listening
+                skutils::http_pg::pg_max_body_size_set( maxRequestSize );
+                skutils::ws::basic_network_settings::default_instance().max_message_size_ =
+                    maxRequestSize;
                 skale_server_connector->pg_threads_ = pg_threads;
                 skale_server_connector->pg_threads_limit_ = pg_threads_limit;
 

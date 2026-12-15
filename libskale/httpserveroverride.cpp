@@ -72,6 +72,7 @@
 #include <rapidjson/writer.h>
 
 #include <skutils/eth_utils.h>
+#include <skutils/json_limits.h>
 #include <skutils/multithreading.h>
 #include <skutils/network.h>
 #include <skutils/task_performance.h>
@@ -496,6 +497,24 @@ void SkaleWsPeer::onMessage( const std::string& msg, skutils::ws::opcv eOpCode )
             << " got binary message and will try to interpret it as text: " << msg;
     }
     skutils::retain_release_ptr< SkaleWsPeer > pThis = this;
+    // must be checked before any parsing: the JSON documents built below are copied and
+    // serialized recursively
+    if ( skutils::json_limits::nesting_depth_exceeds( msg ) ) {
+        std::string e = "Bad JSON RPC request: JSON is nested deeper than " +
+                        std::to_string( skutils::json_limits::MAX_NESTING_DEPTH ) + " levels";
+        BOOST_LOG( m_loggerError ) << pThis->getRelay().nfoGetSchemeUC() + "/" +
+                                          std::to_string( pThis->getRelay().serverIndex() ) +
+                                          "/ERR " + pThis->desc() + " " + e;
+        json joErrorObj;
+        joErrorObj["code"] = -32600;
+        joErrorObj["message"] = e;
+        json joErrorResponse;
+        joErrorResponse["jsonrpc"] = "2.0";
+        joErrorResponse["id"] = nullptr;
+        joErrorResponse["error"] = joErrorObj;
+        pThis.get_unconst()->sendMessage( joErrorResponse.dump() );
+        return;
+    }
     nlohmann::json jarrRequest;
     std::string strMethod;
     nlohmann::json joID = "-1";
@@ -961,6 +980,16 @@ void SkaleWsPeer::eth_subscribe_logs(
                 << getRelay().nfoGetSchemeUC() << "/" << getRelay().serverIndex() << desc() << " "
                 << "eth_subscribe/logs rpc method installed watch " << strIW;
         joResponse["result"] = strIW;
+    } catch ( const dev::eth::LogFilterTooBig& ) {
+        json joError = json::object();
+        joError["code"] = -32602;
+        joError["message"] = "error in \"eth_subscribe/logs\" rpc method, filter is too big, at most " +
+                             std::to_string( dev::eth::LogFilter::c_maxAddresses ) +
+                             " addresses and " +
+                             std::to_string( dev::eth::LogFilter::c_maxTopicsPerPosition ) +
+                             " topics at each position are allowed";
+        joResponse["error"] = joError;
+        return;
     } catch ( const std::exception& ex ) {
         if ( pSO->opts_.isTraceCalls_ )
             BOOST_LOG( m_loggerError )

@@ -126,6 +126,37 @@ vector< LogBloom > LogFilter::bloomPossibilities() const {
     return ret;
 }
 
+std::function< bool( LogBloom const& ) > LogFilter::bloomMatcher() const {
+    // one group per criterion that has values: the addresses, then each topic position
+    std::vector< std::vector< LogBloom > > groups;
+    if ( !m_addresses.empty() ) {
+        groups.emplace_back();
+        for ( auto const& a : m_addresses )
+            groups.back().push_back( LogBloom().shiftBloom< 3 >( dev::sha3( a ) ) );
+    }
+    for ( auto const& topics : m_topics )
+        if ( !topics.empty() ) {
+            groups.emplace_back();
+            for ( auto const& t : topics )
+                groups.back().push_back( LogBloom().shiftBloom< 3 >( dev::sha3( t ) ) );
+        }
+
+    // a bloom may hold a matching log only if it includes one bloom from every group
+    return [groups = std::move( groups )]( LogBloom const& _bloom ) -> bool {
+        for ( auto const& group : groups ) {
+            bool isFound = false;
+            for ( auto const& b : group )
+                if ( _bloom.contains( b ) ) {
+                    isFound = true;
+                    break;
+                }
+            if ( !isFound )
+                return false;
+        }
+        return true;
+    };
+}
+
 LogEntries LogFilter::matches( TransactionReceipt const& _m ) const {
     // there are no addresses or topics to filter
     if ( isRangeFilter() )
@@ -139,8 +170,8 @@ LogEntries LogFilter::matches( TransactionReceipt const& _m ) const {
                 goto continue2;
             for ( unsigned i = 0; i < 4; ++i )
                 if ( !m_topics[i].empty() &&
-                     ( e.topics.size() < i || find( m_topics[i].begin(), m_topics[i].end(),
-                                                  e.topics[i] ) == m_topics[i].end() ) )
+                     ( e.topics.size() <= i || find( m_topics[i].begin(), m_topics[i].end(),
+                                                   e.topics[i] ) == m_topics[i].end() ) )
                     goto continue2;
             ret.push_back( e );
         continue2:;

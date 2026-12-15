@@ -119,6 +119,8 @@ DEV_SIMPLE_EXCEPTION( TooBigResponse );
 
 DEV_SIMPLE_EXCEPTION( LogCountLimitExceeded );
 
+DEV_SIMPLE_EXCEPTION( LogFilterTooBig );
+
 #ifdef BITE
 DEV_SIMPLE_EXCEPTION( InvalidBITETransaction );
 DEV_SIMPLE_EXCEPTION( BITETransactionTooShort );

@@ -74,6 +74,8 @@ public:
     uint64_t timeout_pong_;                                        // seconds
     uint64_t timeout_handshake_open_, timeout_handshake_close_;    // seconds
     size_t max_message_size_, max_body_size_;                      // bytes
+    size_t max_send_queue_size_;  // bytes that may wait unsent for one server peer, a peer that
+                                  // falls further behind is disconnected, 0 is unlimited
     uint64_t timeout_restart_on_close_, timeout_restart_on_fail_;  // seconds
     bool log_ws_rx_tx_;
 #if ( defined __skutils_WS_OFFER_DETAILED_NLWS_CONFIGURATION_OPTIONS__ )
@@ -461,6 +463,8 @@ public:
         struct lws* wsi_ = nullptr;
         payload_queue_t buffer_;  // ordered list of pending messages to flush out when socket is
                                   // writable
+        size_t cntQueuedBytes_ = 0;         // bytes waiting in buffer_
+        bool isSendQueueOverflow_ = false;  // peer fell too far behind, nothing more is queued
         std::string delayed_close_reason_;
         int delayed_close_status_ = 0;
         int64_t delayed_adjustment_pong_timeout_ =
@@ -551,11 +555,15 @@ public:
     virtual void onConnect( connection_identifier_t cid, struct lws* wsi,
         const char* strPeerClientAddressName, const char* strPeerRemoteIP );
     virtual void onDisconnect( connection_identifier_t cid, const std::string& strMessage );
-    virtual void onMessage(
+    // returns false if the message got larger than max_message_size_ and the connection has to
+    // be closed
+    virtual bool onMessage(
         connection_identifier_t cid, const message_payload_data& data, bool isFinalFragment );
     virtual void onHttp( connection_identifier_t cid );
     virtual void onFail( connection_identifier_t cid, const std::string& strMessage );
     virtual void onLogMessage( e_ws_log_message_type_t eWSLMT, const std::string& strMessage );
+    // closes the connections whose send queue overflowed; must run on the service thread
+    void impl_killOverflowedConnections();
 
 private:
     bool impl_eraseConnection( connection_identifier_t cid );

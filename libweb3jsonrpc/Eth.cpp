@@ -55,6 +55,8 @@ using namespace dev::rpc;
 const uint64_t MAX_CALL_CACHE_ENTRIES = 1024;
 const uint64_t MAX_RECEIPT_CACHE_ENTRIES = 1024;
 const u256 MAX_BLOCK_RANGE = 1024;
+// eth_feeHistory answers with one reward entry per block and percentile
+const Json::ArrayIndex MAX_REWARD_PERCENTILES = 100;
 
 // Geth compatible error code for a revert
 const uint64_t REVERT_RPC_ERROR_CODE = 3;
@@ -866,9 +868,19 @@ Json::Value Eth::eth_getUncleByBlockNumberAndIndex(
     }
 }
 
+// error answer for a filter with too many addresses or topics
+static JsonRpcException logFilterTooBigError( int _code ) {
+    return JsonRpcException( _code,
+        "Filter is too big. At most " + to_string( LogFilter::c_maxAddresses ) +
+            " addresses and " + to_string( LogFilter::c_maxTopicsPerPosition ) +
+            " topics at each position are allowed" );
+}
+
 string Eth::eth_newFilter( Json::Value const& _json ) {
     try {
         return toJS( client()->installWatch( toLogFilter( _json ) ) );
+    } catch ( const LogFilterTooBig& ) {
+        BOOST_THROW_EXCEPTION( logFilterTooBigError( LIMIT_EXCEEDED_ERR_CODE ) );
     } catch ( ... ) {
         BOOST_THROW_EXCEPTION( JsonRpcException( Errors::ERROR_RPC_INVALID_PARAMS ) );
     }
@@ -940,6 +952,8 @@ rapidjson::Document Eth::eth_getLogs(
 
         return result;
 
+    } catch ( const LogFilterTooBig& ) {
+        BOOST_THROW_EXCEPTION( logFilterTooBigError( LIMIT_EXCEEDED_ERR_CODE ) );
     } catch ( const TooBigResponse& ) {
         BOOST_THROW_EXCEPTION( JsonRpcException( LIMIT_EXCEEDED_ERR_CODE,
             "Block range limit exceeded. Maximum allowed number of requested blocks is " +
@@ -1056,6 +1070,10 @@ Json::Value Eth::eth_feeHistory( dev::u256 _blockCount, const std::string& _newe
     try {
         if ( !_rewardPercentiles.isArray() )
             throw std::runtime_error( "Reward percentiles must be a list" );
+
+        if ( _rewardPercentiles.size() > MAX_REWARD_PERCENTILES )
+            throw std::runtime_error( "Too many reward percentiles. Please request at most " +
+                                      to_string( MAX_REWARD_PERCENTILES ) + "." );
 
         for ( auto p : _rewardPercentiles ) {
             double percentileValue;

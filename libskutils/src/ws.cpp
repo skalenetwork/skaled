@@ -157,6 +157,8 @@ basic_network_settings::basic_network_settings( basic_network_settings* pBNS )
       max_body_size_( 32 * 1000 * 1000 )  // bytes, default value in wspp is 32000000
       // #endif /// else from (defined __HAVE_skutils_WS_BACKEND_NLWS__)
       ,
+      max_send_queue_size_( 32 * 1000 * 1000 )  // bytes, 0 is unlimited
+      ,
       timeout_restart_on_close_( 3 )  // seconds
       ,
       timeout_restart_on_fail_( 2 )  // seconds
@@ -915,6 +917,7 @@ int basic_api::stat_callback_server(
                     payload_queue_t& pq = pcd->buffer_;
                     while ( !pq.empty() ) {
                         const message_payload_data& data = pq.front();
+                        const size_t cntBeforeSend = data.size();
                         size_t cntLeft = 0;
                         size_t cntMaxPortion =
 #if ( defined __skutils_WS_OFFER_DETAILED_NLWS_CONFIGURATION_OPTIONS__ )
@@ -937,15 +940,19 @@ int basic_api::stat_callback_server(
                                 strFailMessage += strErrorDescription;
                             }
                             self->onFail( fd, strFailMessage );
+                            pcd = nullptr;  // onFail() removed and deleted the connection data
                             break;
                         }
+                        // send_to_wsi() drops what it wrote from the head of the message
+                        const size_t cntSent = cntBeforeSend - data.size();
+                        pcd->cntQueuedBytes_ -= std::min( pcd->cntQueuedBytes_, cntSent );
                         if ( cntLeft > 0 )
                             break;
                         pq.pop_front();  // only pop the message if it was sent successfully
                         // bCallWriteable = true;
                     }  // while( ! pq.empty() )
-                    if ( pcd->delayed_adjustment_pong_timeout_ >=
-                         0 ) {  // -1 for no adjustment, otherwise change pong timeout
+                    if ( pcd && pcd->delayed_adjustment_pong_timeout_ >=
+                                    0 ) {  // -1 for no adjustment, otherwise change pong timeout
                         int64_t timeout_pong = pcd->delayed_adjustment_pong_timeout_;
                         pcd->delayed_adjustment_pong_timeout_ = -1;
                         size_t i, cnt;
@@ -982,8 +989,25 @@ int basic_api::stat_callback_server(
             ////size_t nRemain = ::lws_remaining_packet_payload( wsi ); bool isFinalFragment = (
             /// nRemain == 0 ) ? true : false;
             bool isFinalFragment = ::lws_is_final_fragment( wsi );
-            self->onMessage( fd, data, isFinalFragment );
+            if ( !self->onMessage( fd, data, isFinalFragment ) ) {
+                static const char g_strCloseReason[] = "message too big";
+                self->onLogMessage( e_ws_log_message_type_t::eWSLMT_warning,
+                    "NLWS: closing peer connection, message is larger than " +
+                        std::to_string( self->max_message_size_ ) + " bytes" );
+                ::lws_close_reason( wsi, LWS_CLOSE_STATUS_MESSAGE_TOO_LARGE,
+                    ( unsigned char* ) g_strCloseReason, sizeof( g_strCloseReason ) - 1 );
+                return -1;  // this closes connection according to
+                            // https://libwebsockets.org/lws-api-doc-master/html/md_README_8coding.html
+            }
         }
+        break;
+    case LWS_CALLBACK_EVENT_WAIT_CANCELLED:
+        // comes on the service thread after lws_cancel_service(), which send() calls when a
+        // peer's send queue overflows
+        ctx = ::lws_get_context( wsi );
+        self = server_api::stat_get( ctx );
+        if ( self )
+            self->impl_killOverflowedConnections();
         break;
     case LWS_CALLBACK_HTTP: {
         //::lwsl_debug( "LWS_CALLBACK_HTTP\n" );
@@ -1547,6 +1571,9 @@ server_api::~server_api() {}
 
 void server_api::clear_fields() {
     basic_api::clear_fields();
+    // basic_api::clear_fields() makes message size unlimited, a server must not buffer whatever
+    // a peer sends
+    max_message_size_ = default_instance().max_message_size_;
     ctx_info_.port = 443;
     vec_lws_protocols_[default_protocol_index_].callback = stat_callback_server;
     //
@@ -2256,23 +2283,37 @@ void server_api::onDisconnect( connection_identifier_t cid, const std::string& s
         onDisconnect_( cid, strMessage );
     impl_removeConnection( cid );
 }
-void server_api::onMessage(
+bool server_api::onMessage(
     connection_identifier_t cid, const message_payload_data& data, bool isFinalFragment ) {
     lock_type lock( mtx_api() );
     map_connections_t::iterator itCnFind = connections_.find( cid ), itCnEnd = connections_.end();
     if ( itCnFind == itCnEnd )
-        return;
+        return true;
     server_api::connection_data* pcd = itCnFind->second;
     if ( !pcd )
-        return;
+        return true;
     message_payload_data& a = pcd->accumulator_;
+    if ( max_message_size_ > 0 &&
+         ( data.size() > max_message_size_ || a.size() > max_message_size_ - data.size() ) ) {
+        a.clear();
+        return false;
+    }
     a.append( data );
     if ( !isFinalFragment )
-        return;
+        return true;
     message_payload_data final_data = std::move( a );
     a.clear();
     if ( onMessage_ ) {
         onMessage_( cid, final_data );
+    }
+    return true;
+}
+void server_api::impl_killOverflowedConnections() {
+    lock_type lock( mtx_api() );
+    for ( auto& entry : connections_ ) {
+        connection_data* pcd = entry.second;
+        if ( pcd && pcd->isSendQueueOverflow_ && pcd->wsi_ )
+            ::lws_set_timeout( pcd->wsi_, PENDING_TIMEOUT_USER_OK, LWS_TO_KILL_ASYNC );
     }
 }
 void server_api::onHttp( connection_identifier_t cid ) {
@@ -2304,9 +2345,27 @@ bool server_api::send( connection_identifier_t cid, const message_payload_data& 
     server_api::connection_data* pcd = itCnFind->second;
     if ( !pcd )
         return false;
-    // Push this onto the buffer. It will be written out when the socket is writable.
+    if ( pcd->isSendQueueOverflow_ )
+        return false;
     payload_queue_t& pq = pcd->buffer_;
+    if ( max_send_queue_size_ > 0 && pcd->cntQueuedBytes_ > max_send_queue_size_ ) {
+        // the peer does not read what it is sent: stop buffering for it and close it
+        pcd->isSendQueueOverflow_ = true;
+        pq.clear();
+        pcd->cntQueuedBytes_ = 0;
+        pcd->delayed_close_reason_ = "send queue overflow";
+        pcd->delayed_close_status_ = LWS_CLOSE_STATUS_POLICY_VIOLATION;
+        onLogMessage( e_ws_log_message_type_t::eWSLMT_warning,
+            "NLWS: closing peer connection, more than " + std::to_string( max_send_queue_size_ ) +
+                " bytes are waiting to be sent, pcd is " + pcd->description( false ) );
+        // the delayed close above is acted on only when the socket gets writable, which never
+        // happens if the peer stopped reading: have the service thread kill the connection
+        ::lws_cancel_service( ctx_ );
+        return false;
+    }
+    // Push this onto the buffer. It will be written out when the socket is writable.
     pq.push_back( data );
+    pcd->cntQueuedBytes_ += data.size();
     return true;
 }
 //			size_t server_api::broadcast( const message_payload_data & data ) { // ugly simple, we
