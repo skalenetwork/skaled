@@ -228,8 +228,9 @@ private:
 
 static constexpr size_t UINT256_SIZE = 32;
 
-/// False only for an ML-DSA precompiled address while MlDsaPrecompilePatch is off.
-bool isAllowedByMlDsaPatch( Address const& _address, time_t _committedBlockTimestamp );
+/// Currently only the ML-DSA precompiled contracts are checked: false for their addresses while
+/// MlDsaPrecompilePatch is off, true for any other address.
+bool isPrecompiledEnabledAtTimestamp( Address const& _address, time_t _committedBlockTimestamp );
 
 /// @throws unless ML-DSA functions and their patch-gated addresses are bound only to each other
 /// and leave the price to the code.

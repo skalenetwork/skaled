@@ -65,6 +65,7 @@
 #include <functional>
 #include <sstream>
 #include <string>
+#include <string_view>
 
 namespace dev {
 namespace eth {
@@ -1590,7 +1591,7 @@ ETH_REGISTER_PRECOMPILED( getIMABLSPublicKey )( bytesConstRef, const Precompiled
 #endif
 
 struct MlDsaBinding {
-    char const* name;
+    std::string_view name;
     Address address;
 };
 
@@ -1605,7 +1606,8 @@ std::array< MlDsaBinding, 3 > const& mlDsaBindings() {
 
 }  // namespace
 
-bool dev::eth::isAllowedByMlDsaPatch( Address const& _address, time_t _committedBlockTimestamp ) {
+bool dev::eth::isPrecompiledEnabledAtTimestamp(
+    Address const& _address, time_t _committedBlockTimestamp ) {
     for ( auto const& binding : mlDsaBindings() )
         if ( binding.address == _address )
             return MlDsaPrecompilePatch::isEnabledWhen( _committedBlockTimestamp );
