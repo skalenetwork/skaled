@@ -233,6 +233,15 @@ DEFINE_SIMPLE_PATCH( ParisForkPatch );
  */
 DEFINE_SIMPLE_PATCH( MlDsaPrecompilePatch );
 
+/*
+ * Purpose: shared activation timestamp for protocol hardening changes.
+ * - FileStorage precompiled contracts: stricter path validation.
+ * - Forwarded to consensus as protocolHardeningV1PatchTimestamp.
+ * skaled compares it with the latest committed block timestamp, consensus with the
+ * timestamp of the block being processed, so the two sides can switch one block apart.
+ */
+DEFINE_SIMPLE_PATCH( ProtocolHardeningV1Patch );
+
 #ifdef FAIR
 DEFINE_SIMPLE_PATCH( DisableSelfDestructPatch );
 #endif
