@@ -1842,7 +1842,7 @@ static std::string const genesisInfoSkaleConfigTest =
         "schainName": "TestChain",
         "schainID": 1,
         "precompiledConfigPatchTimestamp": 1,
-        "fileStorageContainmentPatchTimestamp": 1,
+        "protocolHardeningV1PatchTimestamp": 1,
         "emptyBlockIntervalMs": -1,
         "nodeGroups": {
             "1": {
@@ -2746,7 +2746,7 @@ struct ContainmentState {
 };
 
 // Escaping inputs for every filestorage executor. `legacy` is the expected result before
-// FileStorageContainmentPatch activates; `intact` is checked after commit() once it is active.
+// ProtocolHardeningV1Patch activates; `intact` is checked after commit() once it is active.
 std::vector< ContainmentCase > makeContainmentCases(
     const std::string& _hexAddress, size_t _fileSize, const ContainmentState& _s ) {
     namespace bfs = boost::filesystem;

@@ -266,7 +266,7 @@ ETH_REGISTER_FS_PRECOMPILED( createFile )
         size_t const fileSize = byteFileSize.convert_to< size_t >();
         const fs::path filePath( rawFilename );
         const fs::path fsDirectoryPath = getFileStorageDir( Address( address ) );
-        if ( FileStorageContainmentPatch::isEnabledWhen( _ctx.latestBlockTimestamp ) ) {
+        if ( ProtocolHardeningV1Patch::isEnabledWhen( _ctx.latestBlockTimestamp ) ) {
             validateAndResolveStoragePath( Address( address ), rawFilename, false );
         }
 
@@ -322,7 +322,7 @@ ETH_REGISTER_FS_PRECOMPILED( uploadChunk )
 
         fs::path filePath;
 
-        if ( FileStorageContainmentPatch::isEnabledWhen( _ctx.latestBlockTimestamp ) ) {
+        if ( ProtocolHardeningV1Patch::isEnabledWhen( _ctx.latestBlockTimestamp ) ) {
             filePath = validateAndResolveStoragePath( Address( address ), filename, true );
         } else {
             filePath = getFileStorageDir( Address( address ) ) / filename;
@@ -376,7 +376,7 @@ ETH_REGISTER_PRECOMPILED( readChunk )( bytesConstRef _in, const PrecompiledCallC
 
         fs::path filePath;
 
-        if ( FileStorageContainmentPatch::isEnabledWhen( _ctx.latestBlockTimestamp ) ) {
+        if ( ProtocolHardeningV1Patch::isEnabledWhen( _ctx.latestBlockTimestamp ) ) {
             filePath = validateAndResolveStoragePath( Address( address ), filename, true );
         } else {
             filePath = getFileStorageDir( Address( address ) ) / filename;
@@ -423,7 +423,7 @@ ETH_REGISTER_PRECOMPILED( getFileSize )( bytesConstRef _in, const PrecompiledCal
         convertBytesToString( _in, 32, filename, filenameLength );
 
         fs::path filePath;
-        if ( FileStorageContainmentPatch::isEnabledWhen( _ctx.latestBlockTimestamp ) ) {
+        if ( ProtocolHardeningV1Patch::isEnabledWhen( _ctx.latestBlockTimestamp ) ) {
             filePath = validateAndResolveStoragePath( Address( address ), filename, true );
         } else {
             filePath = getFileStorageDir( Address( address ) ) / filename;
@@ -465,7 +465,7 @@ ETH_REGISTER_FS_PRECOMPILED( deleteFile )
         convertBytesToString( _in, 32, filename, filenameLength );
 
         fs::path filePath;
-        if ( FileStorageContainmentPatch::isEnabledWhen( _ctx.latestBlockTimestamp ) ) {
+        if ( ProtocolHardeningV1Patch::isEnabledWhen( _ctx.latestBlockTimestamp ) ) {
             filePath = validateAndResolveStoragePath( Address( address ), filename, false );
         } else {
             filePath = getFileStorageDir( Address( address ) ) / filename;
@@ -504,7 +504,7 @@ ETH_REGISTER_FS_PRECOMPILED( createDirectory )
         convertBytesToString( _in, 32, directoryPath, directoryPathLength );
 
         fs::path absolutePath;
-        if ( FileStorageContainmentPatch::isEnabledWhen( _ctx.latestBlockTimestamp ) ) {
+        if ( ProtocolHardeningV1Patch::isEnabledWhen( _ctx.latestBlockTimestamp ) ) {
             absolutePath =
                 validateAndResolveStoragePath( Address( address ), directoryPath, false );
         } else {
@@ -544,7 +544,7 @@ ETH_REGISTER_FS_PRECOMPILED( deleteDirectory )
         convertBytesToString( _in, 32, directoryPath, directoryPathLength );
 
         fs::path absolutePath;
-        if ( FileStorageContainmentPatch::isEnabledWhen( _ctx.latestBlockTimestamp ) ) {
+        if ( ProtocolHardeningV1Patch::isEnabledWhen( _ctx.latestBlockTimestamp ) ) {
             absolutePath = validateAndResolveStoragePath( Address( address ), directoryPath, true );
         } else {
             absolutePath = getFileStorageDir( Address( address ) ) / directoryPath;
@@ -587,7 +587,7 @@ ETH_REGISTER_FS_PRECOMPILED( calculateFileHash )
         convertBytesToString( _in, 32, filename, filenameLength );
 
         fs::path filePath;
-        if ( FileStorageContainmentPatch::isEnabledWhen( _ctx.latestBlockTimestamp ) ) {
+        if ( ProtocolHardeningV1Patch::isEnabledWhen( _ctx.latestBlockTimestamp ) ) {
             filePath = validateAndResolveStoragePath( Address( address ), filename, true );
             validateAndResolveStoragePath( Address( address ), filename + "._hash", false );
         } else {

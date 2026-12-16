@@ -234,11 +234,10 @@ DEFINE_SIMPLE_PATCH( ParisForkPatch );
 DEFINE_SIMPLE_PATCH( MlDsaPrecompilePatch );
 
 /*
- * Purpose: Enforce path boundary containment and reject traversal, absolute paths,
- * and embedded NUL bytes in mutating FileStorage precompiled contracts.
- * Version introduced: 5.3.1
+ * Purpose: shared activation timestamp for protocol hardening changes.
+ * - FileStorage precompiled contracts: stricter path validation.
  */
-DEFINE_SIMPLE_PATCH( FileStorageContainmentPatch );
+DEFINE_SIMPLE_PATCH( ProtocolHardeningV1Patch );
 
 #ifdef FAIR
 DEFINE_SIMPLE_PATCH( DisableSelfDestructPatch );

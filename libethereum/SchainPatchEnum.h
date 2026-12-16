@@ -30,7 +30,7 @@ enum class SchainPatchEnum {
     ContractCreationReadOnlyPatch,
     ParisForkPatch,  // EIP-3675 + EIP-4399
     MlDsaPrecompilePatch,
-    FileStorageContainmentPatch,
+    ProtocolHardeningV1Patch,
 #ifdef BITE
     Bite2Patch,
 #endif  // BITE

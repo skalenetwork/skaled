@@ -6,10 +6,10 @@ All notable changes to this project will be documented in this file.
 
 ### Breaking Changes
 
-| Patch Name                  | Description                                                                                      |
-| --------------------------- | ------------------------------------------------------------------------------------------------ |
-| MlDsaPrecompilePatch        | Enables the ML-DSA (FIPS 204) signature verification precompiled contracts at `0x1012`-`0x1014`. |
-| FileStorageContainmentPatch | Enables stricter path validation in the FileStorage precompiled contracts.                       |
+| Patch Name               | Description                                                                                      |
+| ------------------------ | ------------------------------------------------------------------------------------------------ |
+| MlDsaPrecompilePatch     | Enables the ML-DSA (FIPS 204) signature verification precompiled contracts at `0x1012`-`0x1014`. |
+| ProtocolHardeningV1Patch | Enables protocol hardening changes.                                                              |
 
 ### Added
 
@@ -18,9 +18,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- Harden path validation in the FileStorage precompiled contracts, including the `._hash`
-  output path used by `calculateFileHash`. The change is gated by
-  `fileStorageContainmentPatchTimestamp` and has no effect until that timestamp is reached
+- Protocol hardening changes, gated by `protocolHardeningV1PatchTimestamp`; no effect until
+  that timestamp is reached
   ([skalenetwork/internal-support#1531](https://github.com/skalenetwork/internal-support/issues/1531))
 
 ## [5.3.0] - 2026-08-10 (beta)
