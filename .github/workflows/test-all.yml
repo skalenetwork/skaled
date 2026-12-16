@@ -209,6 +209,8 @@ jobs:
           run_test BasicTests
           run_test InstanceMonitorSuite
           run_test PrecompiledTests 
+          run_test MlDsaTests
+          run_test MlDsaPrecompiledTests
           run_test SkaleHostSuite 
           run_test StateUnitTests 
           run_test libethereum 

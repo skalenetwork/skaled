@@ -8,3 +8,4 @@
 ### Features
 -   [JSON RPC Interface Compatibility](features/json-rpc-interface.md)
 -   [Snapshots](features/snapshots.md)
+-   [ML-DSA Signature Verification Precompiles](features/mldsa-precompiles.md)

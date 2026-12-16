@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Breaking Changes
+
+| Patch Name           | Description                                                                                      |
+| -------------------- | ------------------------------------------------------------------------------------------------ |
+| MlDsaPrecompilePatch | Enables the ML-DSA (FIPS 204) signature verification precompiled contracts at `0x1012`-`0x1014`. |
+
+### Added
+
+- ML-DSA-44, ML-DSA-65 and ML-DSA-87 signature verification precompiled contracts
+  (`verifyMLDSA44`, `verifyMLDSA65`, `verifyMLDSA87`), see `docs/features/mldsa-precompiles.md`
+
 ## [5.3.0] - 2026-08-10 (beta)
 
 London and Paris fork support; snapshot-hash JSON-RPC API; consensus performance improvements.

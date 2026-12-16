@@ -182,6 +182,7 @@ void ChainParams::loadConfig( string const& _json, const boost::filesystem::path
         jsonToAccountMap( genesisStateStr, accountStartNonce, nullptr, &precompiled, _configPath );
 
     rebuildPrecompiledAddresses();
+    checkPatchGatedPrecompiledsAreBound( *this );
 }
 void ChainParams::processSkaleConfigItems( json_spirit::mObject& obj ) {
     auto skaleObj = obj[c_skaleConfig].get_obj();
