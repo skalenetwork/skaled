@@ -99,6 +99,8 @@ target_compile_options( testeth PRIVATE
 if( APPLE )
 	target_compile_definitions( testeth PRIVATE __BUILDING_4_MAC_OS_X__=1 )
 endif()
+target_compile_definitions( testeth PRIVATE
+    MLDSA_VECTORS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/unittests/libdevcrypto/mldsa_vectors" )
 target_include_directories(testeth PRIVATE ${UTILS_INCLUDE_DIR} ../libconsensus/spdlog/include)
 
 target_link_libraries(testeth PRIVATE
@@ -109,6 +111,7 @@ target_link_libraries(testeth PRIVATE
   ethashseal
   web3jsonrpc
   devcrypto
+  MlDsaNative
   devcore
   skale-buildinfo
   ${LIB_NAME_cryptopp}

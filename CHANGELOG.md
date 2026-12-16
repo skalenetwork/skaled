@@ -2,13 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
-## [5.x.x] - xxx-xx-xx
+## [Unreleased]
 
 ### Breaking Changes
 
-| Patch Name                  | Description                                                                          |
-| --------------------------- | ------------------------------------------------------------------------------------ |
-| FileStorageContainmentPatch | Enables stricter path validation in the FileStorage precompiled contracts.           |
+| Patch Name                  | Description                                                                                      |
+| --------------------------- | ------------------------------------------------------------------------------------------------ |
+| MlDsaPrecompilePatch        | Enables the ML-DSA (FIPS 204) signature verification precompiled contracts at `0x1012`-`0x1014`. |
+| FileStorageContainmentPatch | Enables stricter path validation in the FileStorage precompiled contracts.                       |
+
+### Added
+
+- ML-DSA-44, ML-DSA-65 and ML-DSA-87 signature verification precompiled contracts
+  (`verifyMLDSA44`, `verifyMLDSA65`, `verifyMLDSA87`), see `docs/features/mldsa-precompiles.md`
 
 ### Fixed
 

@@ -43,6 +43,7 @@
 #include <libdevcrypto/Common.h>
 #include <libdevcrypto/Hash.h>
 #include <libdevcrypto/LibSnark.h>
+#include <libdevcrypto/MlDsa.h>
 #include <libethcore/ChainOperationParams.h>
 #include <libethcore/Common.h>
 #include <libethereum/Client.h>
@@ -59,10 +60,13 @@
 
 #include <skutils/console_colors.h>
 
+#include <algorithm>
+#include <array>
 #include <exception>
 #include <functional>
 #include <sstream>
 #include <string>
+#include <string_view>
 
 namespace dev {
 namespace eth {
@@ -998,6 +1002,56 @@ ETH_REGISTER_PRECOMPILED( getBlockRandom )( bytesConstRef, const PrecompiledCall
     return { false, response };  // 1st false - means bad error occur
 }
 
+// EIP-8355 gas schedule.
+constexpr int64_t c_mlDsa44BaseGas = 6500;
+constexpr int64_t c_mlDsa65BaseGas = 9000;
+constexpr int64_t c_mlDsa87BaseGas = 13500;
+constexpr int64_t c_mlDsaMessageWordGas = 6;
+
+std::pair< bool, bytes > verifyMlDsa( dev::crypto::MlDsaParams _params, bytesConstRef _in ) {
+    size_t const keySize = dev::crypto::mlDsaPublicKeySize( _params );
+    size_t const signatureSize = dev::crypto::mlDsaSignatureSize( _params );
+    bool valid = false;
+    if ( _in.size() >= keySize + signatureSize )
+        valid = dev::crypto::mlDsaVerify( _params, _in.cropped( 0, keySize ),
+            _in.cropped( keySize + signatureSize ), _in.cropped( keySize, signatureSize ) );
+    return { true, toBigEndian( u256( valid ? 1 : 0 ) ) };
+}
+
+bigint mlDsaGas( dev::crypto::MlDsaParams _params, bigint const& _baseGas, size_t _inputSize ) {
+    size_t const headerSize =
+        dev::crypto::mlDsaPublicKeySize( _params ) + dev::crypto::mlDsaSignatureSize( _params );
+    bigint const messageSize = _inputSize > headerSize ? _inputSize - headerSize : 0;
+    return _baseGas + c_mlDsaMessageWordGas * ( ( messageSize + 31 ) / 32 );
+}
+
+ETH_REGISTER_PRECOMPILED( verifyMLDSA44 )( bytesConstRef _in, const PrecompiledCallContext& ) {
+    return verifyMlDsa( dev::crypto::MlDsaParams::MlDsa44, _in );
+}
+
+ETH_REGISTER_PRECOMPILED_PRICER( verifyMLDSA44 )
+( bytesConstRef _in, ChainOperationParams const&, PrecompiledCallContext const& ) {
+    return mlDsaGas( dev::crypto::MlDsaParams::MlDsa44, c_mlDsa44BaseGas, _in.size() );
+}
+
+ETH_REGISTER_PRECOMPILED( verifyMLDSA65 )( bytesConstRef _in, const PrecompiledCallContext& ) {
+    return verifyMlDsa( dev::crypto::MlDsaParams::MlDsa65, _in );
+}
+
+ETH_REGISTER_PRECOMPILED_PRICER( verifyMLDSA65 )
+( bytesConstRef _in, ChainOperationParams const&, PrecompiledCallContext const& ) {
+    return mlDsaGas( dev::crypto::MlDsaParams::MlDsa65, c_mlDsa65BaseGas, _in.size() );
+}
+
+ETH_REGISTER_PRECOMPILED( verifyMLDSA87 )( bytesConstRef _in, const PrecompiledCallContext& ) {
+    return verifyMlDsa( dev::crypto::MlDsaParams::MlDsa87, _in );
+}
+
+ETH_REGISTER_PRECOMPILED_PRICER( verifyMLDSA87 )
+( bytesConstRef _in, ChainOperationParams const&, PrecompiledCallContext const& ) {
+    return mlDsaGas( dev::crypto::MlDsaParams::MlDsa87, c_mlDsa87BaseGas, _in.size() );
+}
+
 #ifdef BITE
 
 ETH_REGISTER_PRECOMPILED( submitCTX )( bytesConstRef _in, const PrecompiledCallContext& _ctx ) {
@@ -1584,4 +1638,50 @@ ETH_REGISTER_PRECOMPILED( getIMABLSPublicKey )( bytesConstRef, const Precompiled
 }
 #endif
 
+struct MlDsaBinding {
+    std::string_view name;
+    Address address;
+};
+
+std::array< MlDsaBinding, 3 > const& mlDsaBindings() {
+    static const std::array bindings = {
+        MlDsaBinding{ "verifyMLDSA44", Address( 0x1012 ) },
+        MlDsaBinding{ "verifyMLDSA65", Address( 0x1013 ) },
+        MlDsaBinding{ "verifyMLDSA87", Address( 0x1014 ) },
+    };
+    return bindings;
+}
+
 }  // namespace
+
+bool dev::eth::isPrecompiledEnabledAtTimestamp(
+    Address const& _address, time_t _committedBlockTimestamp ) {
+    for ( auto const& binding : mlDsaBindings() )
+        if ( binding.address == _address )
+            return MlDsaPrecompilePatch::isEnabledWhen( _committedBlockTimestamp );
+    return true;
+}
+
+void dev::eth::checkMlDsaPrecompiledBinding(
+    std::string const& _name, Address const& _address, bool _linearPrice ) {
+    for ( auto const& binding : mlDsaBindings() ) {
+        bool const sameName = _name == binding.name;
+        if ( sameName != ( _address == binding.address ) )
+            BOOST_THROW_EXCEPTION( std::runtime_error( "Wrong address for precompiled " + _name ) );
+        if ( sameName && _linearPrice )
+            BOOST_THROW_EXCEPTION( std::runtime_error( "Linear price not allowed for " + _name ) );
+    }
+}
+
+void dev::eth::checkPatchGatedPrecompiledsAreBound( ChainOperationParams const& _chainParams ) {
+    if ( !_chainParams.getPatchTimestamp( SchainPatchEnum::MlDsaPrecompilePatch ) )
+        return;
+    auto const& bound = _chainParams.precompiledAddresses();
+    for ( auto const& binding : mlDsaBindings() ) {
+        if ( std::ranges::find( bound, binding.address ) != bound.end() )
+            continue;
+        std::string const name( binding.name );
+        BOOST_THROW_EXCEPTION(
+            std::runtime_error( "MlDsaPrecompilePatch is set, but " + name + " is not bound" ) );
+    }
+}

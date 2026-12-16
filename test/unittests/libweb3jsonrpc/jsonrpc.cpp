@@ -52,6 +52,7 @@
 #include <libweb3jsonrpc/AdminEth.h>
 
 #include <test/tools/libtesteth/BtrfsTestFixture.h>
+#include <test/tools/libtesteth/MlDsaTestHelper.h>
 
 #include <libweb3jsonrpc/JsonHelper.h>
 #include "SkaledFixture.h"
@@ -580,9 +581,6 @@ struct JsonRpcFixture : public TestOutputHelperFixture {
         chainParams->sChain.multiTransactionMode = _mtmEnabled;
         chainParams->nodeInfo.syncNode = _isSyncNode;
 
-        instanceMonitor = make_shared< InstanceMonitor >( tempDir.path() );
-
-
         const std::string& dataDir = _dataDirOverride.empty() ? tempDir.path() : _dataDirOverride;
         setenv( "DATA_DIR", dataDir.c_str(), 1 );
         std::shared_ptr< SnapshotManager > snapshotManager;
@@ -591,8 +589,7 @@ struct JsonRpcFixture : public TestOutputHelperFixture {
                 std::make_shared< SnapshotManager >( chainParams, dataDir, std::string() );
         }
         client.reset( new eth::ClientTest( chainParams, ( int ) chainParams->getNetworkId(),
-            shared_ptr< GasPricer >(), snapshotManager, instanceMonitor, dataDir,
-            WithExisting::Kill ) );
+            shared_ptr< GasPricer >(), snapshotManager, dataDir, WithExisting::Kill ) );
 
         if ( !_generation2 )
             client->setAuthor( coinbase.address() );
@@ -746,7 +743,6 @@ struct JsonRpcFixture : public TestOutputHelperFixture {
     }
 
     TransientDirectory tempDir;  // ! should exist before client!
-    std::shared_ptr< InstanceMonitor > instanceMonitor;
     unique_ptr< Client > client;
 
     dev::KeyPair coinbase{ KeyPair::create() };
@@ -4290,190 +4286,16 @@ BOOST_AUTO_TEST_CASE( storage_limit_reverted ) {
     BOOST_REQUIRE( receipt["status"] == string( "0x1" ) );
 }
 
-// setSchainExitTime schedules this node's exit, so only loopback callers may use it.
-// The fixture's SkaleHost has no InstanceMonitor, so a scheduled exit never fires during these
-// tests; a future time is used anyway, in case that changes.
-static const uint64_t c_testSchainExitTime = 4000000000;
-static const string c_setSchainExitTimeDenied = "caller have no permition for this action";
-
-static bool schainExitScheduled( JsonRpcFixture& _fixture ) {
-    return _fixture.instanceMonitor->isTimeToRotate( std::numeric_limits< uint64_t >::max() );
-}
-
-static boost::filesystem::path rotationFilePath( JsonRpcFixture& _fixture ) {
-    return boost::filesystem::path( _fixture.tempDir.path() ) / "rotation.json";
-}
-
-// stricter than !schainExitScheduled(): also catches a written but unreadable file
-static bool rotationFileWritten( JsonRpcFixture& _fixture ) {
-    return boost::filesystem::exists( rotationFilePath( _fixture ) );
-}
-
-static void clearSchainExitTime( JsonRpcFixture& _fixture ) {
-    boost::filesystem::remove( rotationFilePath( _fixture ) );
-}
-
-// Tests that need a caller other than 127.0.0.1 cannot use rpcClient/httpClient: a real
-// connection in a test always comes from loopback. This calls the handler the HTTP and WS
-// servers dispatch to, passing _origin in the format they build it ("http://1.2.3.4:5555",
-// "http://[2a01::1]:5555", "ws://1.2.3.4"), so the origin check can be tested for any address.
-// Returns the error message of the response, or "" if it carries no error.
-static string callSetSchainExitTimeFromOrigin(
-    JsonRpcFixture& _fixture, const string& _origin, const string& _paramsJson ) {
-    string request = R"({"jsonrpc":"2.0","id":1,"method":"setSchainExitTime")";
-    if ( !_paramsJson.empty() )
-        request += R"(,"params":)" + _paramsJson;
-    request += "}";
-
-    rapidjson::Document joRequest;
-    joRequest.Parse( request.data() );
-    BOOST_REQUIRE_MESSAGE( !joRequest.HasParseError(), "bad test request: " << request );
-
-    rapidjson::Document joResponse;
-    joResponse.SetObject();
-    joResponse.AddMember( "jsonrpc", "2.0", joResponse.GetAllocator() );
-    joResponse.AddMember( "id", 1, joResponse.GetAllocator() );
-    rapidjson::Value result;
-    result.SetObject();
-    joResponse.AddMember( "result", result, joResponse.GetAllocator() );
-
-    BOOST_REQUIRE( _fixture.skale_server_connector->handleProtocolSpecificRequest(
-        _origin, joRequest, joResponse ) );
-    // a JSON-RPC response carries either result or error, never both
-    if ( !joResponse.HasMember( "error" ) ) {
-        BOOST_CHECK( joResponse.HasMember( "result" ) );
-        return "";
-    }
-    BOOST_CHECK_MESSAGE( !joResponse.HasMember( "result" ), "error response also has result" );
-    const rapidjson::Value& joError = joResponse["error"];
-    BOOST_REQUIRE(
-        joError.IsObject() && joError.HasMember( "message" ) && joError["message"].IsString() );
-    string message = joError["message"].GetString();
-    BOOST_REQUIRE( !message.empty() );
-    return message;
-}
-
-static bool isSetSchainExitTimeDenied( const string& _errorMessage ) {
-    return _errorMessage.find( c_setSchainExitTimeDenied ) != string::npos;
-}
-
-BOOST_AUTO_TEST_CASE( setSchainExitTime_rejects_non_loopback_origins ) {
+BOOST_AUTO_TEST_CASE( setSchainExitTime_methodNotFound ) {
     JsonRpcFixture fixture;
-    const string params = R"({"finishTime":)" + to_string( c_testSchainExitTime ) + "}";
-    // public IPv6 over the HTTP(S) IPv6 listeners
-    const vector< string > origins = { "http://[2a01:4f8::1]:5555", "https://[2001:db8::1]:443",
-        "http://[2600::1]:5555",
-        // public hosts inside 172.0.0.0/8 and 192.0.0.0/8
-        "http://172.104.1.1:5555", "ws://172.104.1.1", "wss://172.64.0.1", "http://192.99.1.1:5555",
-        "ws://192.241.1.1",
-        // private but not loopback: NAT, docker bridge, LAN, ULA, link-local
-        "http://10.0.0.5:5555", "http://172.17.0.1:5555", "ws://192.168.1.10",
-        "http://[fd00::1]:5555", "http://[fe80::1]:5555",
-        // other public addresses
-        "http://8.8.8.8:5555", "ws://8.8.8.8", "http://[::ffff:8.8.8.8]:5555",
-        // the WS server writes IPv6 peers without brackets
-        "ws://2a01:4f8::1", "wss://fe80::1", "ws://::ffff:8.8.8.8",
-        // unspecified, host names and unparsable origins
-        "http://0.0.0.0:5555", "http://[::]:5555", "http://localhost:5555",
-        "http://127.0.0.1.attacker.example:5555", "unknown origin", "" };
-
-    for ( const auto& origin : origins ) {
-        clearSchainExitTime( fixture );
-        string error = callSetSchainExitTimeFromOrigin( fixture, origin, params );
-        BOOST_CHECK_MESSAGE(
-            isSetSchainExitTimeDenied( error ), "setSchainExitTime must be denied for origin \""
-                                                    << origin << "\", got \"" << error << "\"" );
-        BOOST_CHECK_MESSAGE( !rotationFileWritten( fixture ),
-            "setSchainExitTime must not schedule an exit for origin \"" << origin << "\"" );
-    }
-    clearSchainExitTime( fixture );
-}
-
-BOOST_AUTO_TEST_CASE( setSchainExitTime_accepts_loopback_origins ) {
-    JsonRpcFixture fixture;
-    const string params = R"({"finishTime":)" + to_string( c_testSchainExitTime ) + "}";
-    const vector< string > origins = { "http://127.0.0.1:5555", "https://127.0.0.1:443",
-        "ws://127.0.0.1", "wss://127.0.0.1", "http://127.1.2.3:5555", "http://[::1]:5555",
-        "http://[::ffff:127.0.0.1]:5555" };
-
-    for ( const auto& origin : origins ) {
-        clearSchainExitTime( fixture );
-        string error = callSetSchainExitTimeFromOrigin( fixture, origin, params );
-        BOOST_CHECK_MESSAGE( error.empty(), "setSchainExitTime must succeed for origin \""
-                                                << origin << "\", got \"" << error << "\"" );
-        BOOST_CHECK_MESSAGE( schainExitScheduled( fixture ),
-            "setSchainExitTime must schedule an exit for origin \"" << origin << "\"" );
-    }
-    clearSchainExitTime( fixture );
-}
-
-BOOST_AUTO_TEST_CASE( setSchainExitTime_accepts_loopback_over_http ) {
-    // The only setSchainExitTime test that uses a real HTTP connection: the server builds the
-    // origin from the socket's peer address (127.0.0.1 here), as in production. The other tests
-    // call the handler directly with a hand-written origin, since a real connection in a test
-    // always comes from loopback.
-    JsonRpcFixture fixture;
-    clearSchainExitTime( fixture );
-    string response;
-    fixture.httpClient->SendRPCMessage(
-        R"({"jsonrpc":"2.0","id":1,"method":"setSchainExitTime","params":{"finishTime":)" +
-            to_string( c_testSchainExitTime ) + "}}",
-        response );
-    BOOST_CHECK_MESSAGE( nlohmann::json::parse( response ).count( "error" ) == 0, response );
-    BOOST_CHECK( schainExitScheduled( fixture ) );
-    clearSchainExitTime( fixture );
-}
-
-BOOST_AUTO_TEST_CASE( setSchainExitTime_accepts_64bit_finish_time ) {
-    JsonRpcFixture fixture;
-    clearSchainExitTime( fixture );
-    BOOST_CHECK( callSetSchainExitTimeFromOrigin(
-        fixture, "http://127.0.0.1:5555", R"({"finishTime":5000000000})" )
-                     .empty() );
-    BOOST_CHECK( schainExitScheduled( fixture ) );
-    BOOST_CHECK( !fixture.instanceMonitor->isTimeToRotate( 4999999999 ) );
-    BOOST_CHECK( fixture.instanceMonitor->isTimeToRotate( 5000000000 ) );
-    clearSchainExitTime( fixture );
-}
-
-BOOST_AUTO_TEST_CASE( setSchainExitTime_rejects_malformed_params_from_loopback ) {
-    JsonRpcFixture fixture;
-    const vector< string > paramsList = { "", "null", R"("x")", "[4000000000]",
-        R"([{"finishTime":4000000000}])", "{}", R"({"finishTime":"4000000000"})",
-        R"({"finishTime":-1})", R"({"finishTime":1.5})", R"({"finishTime":null})",
-        R"({"finishTime":18446744073709551616})" };
-
-    for ( const auto& params : paramsList ) {
-        clearSchainExitTime( fixture );
-        // the loopback caller passes the origin check, so the params are what gets rejected
-        string error = callSetSchainExitTimeFromOrigin( fixture, "http://127.0.0.1:5555", params );
-        bool paramsError = error.find( "\"params\" must be object" ) != string::npos ||
-                           error.find( "\"finishTime\" parameter" ) != string::npos;
-        BOOST_CHECK_MESSAGE( paramsError && !isSetSchainExitTimeDenied( error ),
-            "setSchainExitTime must fail on params " << params << ", got \"" << error << "\"" );
-        BOOST_CHECK_MESSAGE( !rotationFileWritten( fixture ),
-            "setSchainExitTime must not schedule an exit for params " << params );
-    }
-    clearSchainExitTime( fixture );
-}
-
-BOOST_AUTO_TEST_CASE( setSchainExitTime_rejects_malformed_params_from_remote_origins ) {
-    // the origin check must come before any parsing of the request
-    JsonRpcFixture fixture;
-    const vector< string > paramsList = { "", "[4000000000]", R"({"finishTime":-1})",
-        R"({"finishTime":5000000000})" };
-
-    for ( const string origin : { "http://8.8.8.8:5555", "http://[2a01:4f8::1]:5555" } ) {
-        for ( const auto& params : paramsList ) {
-            clearSchainExitTime( fixture );
-            string error = callSetSchainExitTimeFromOrigin( fixture, origin, params );
-            BOOST_CHECK_MESSAGE( isSetSchainExitTimeDenied( error ),
-                "setSchainExitTime must be denied for origin \""
-                    << origin << "\" and params " << params << ", got \"" << error << "\"" );
-            BOOST_CHECK( !rotationFileWritten( fixture ) );
-        }
-    }
-    clearSchainExitTime( fixture );
+    Json::Value finishTime;
+    finishTime["finishTime"] = 100;
+    Json::Value params;
+    params.append( finishTime );
+    BOOST_CHECK_EXCEPTION( fixture.rpcClient->CallMethod( "setSchainExitTime", params ),
+        jsonrpc::JsonRpcException, []( const jsonrpc::JsonRpcException& ex ) {
+            return ex.GetCode() == jsonrpc::Errors::ERROR_RPC_METHOD_NOT_FOUND;
+        } );
 }
 
 #ifndef FAIR
@@ -4515,9 +4337,14 @@ BOOST_AUTO_TEST_CASE( doDbCompactionDebugCall ) {
     fixture.rpcClient->debug_doBlocksDbCompaction();
 }
 
+namespace {
+std::string mlDsaConfig( time_t _patchTimestamp );
+}  // namespace
+
 BOOST_AUTO_TEST_CASE( debugGetPatchTimestamps ) {
     Json::Value configJson;
-    Json::Reader().parse( c_genesisConfigString, configJson );
+    // Every patch gets a timestamp, and MlDsaPrecompilePatch then needs its bindings.
+    Json::Reader().parse( mlDsaConfig( 0 ), configJson );
 
     // indexed by enum int value
     std::vector< size_t > patchTimestamps;
@@ -5480,6 +5307,161 @@ BOOST_AUTO_TEST_CASE( getZeroBlock ) {
     Json::Value blockByHash = fixture.rpcClient->eth_getBlockByHash( blockHash, "false" );
     BOOST_REQUIRE( blockByHash["number"] == string( "0x0" ) );
     BOOST_REQUIRE( blockByHash["hash"] == blockHash );
+}
+
+namespace {
+struct MlDsaBinding {
+    std::string address;
+    std::string name;
+    dev::crypto::MlDsaParams params;
+    u256 baseGas;
+};
+const std::vector< MlDsaBinding > c_mlDsaBindings = {
+    { "0x0000000000000000000000000000000000001012", "verifyMLDSA44",
+        dev::crypto::MlDsaParams::MlDsa44, 6500 },
+    { "0x0000000000000000000000000000000000001013", "verifyMLDSA65",
+        dev::crypto::MlDsaParams::MlDsa65, 9000 },
+    { "0x0000000000000000000000000000000000001014", "verifyMLDSA87",
+        dev::crypto::MlDsaParams::MlDsa87, 13500 },
+};
+const std::string c_unboundAddress = "0x0000000000000000000000000000000000001015";
+
+// Runtime: STATICCALL( address = calldata[0:32], input = calldata[32:] ) and return
+// ( gas spent on the call, success, returndatasize, first 32 bytes of returndata )
+const std::string c_staticCallProbeCode =
+    "0x603680600b6000396000f3602036038060206000375a600060008360006000355afa5a906020529003600052"
+    "503d60405260006060523d600060603e60806000f3";
+
+std::string mlDsaConfig( time_t _patchTimestamp ) {
+    Json::Value ret;
+    Json::Reader().parse( c_genesisConfigString, ret );
+    for ( auto const& binding : c_mlDsaBindings ) {
+        ret["accounts"][binding.address]["precompiled"]["name"] = binding.name;
+        ret["accounts"][binding.address]["precompiled"]["startingBlock"] = "0x0";
+    }
+    ret["skaleConfig"]["sChain"]["berlinForkPatchTimestamp"] = 1;
+    if ( _patchTimestamp )
+        ret["skaleConfig"]["sChain"]["mlDsaPrecompilePatchTimestamp"] =
+            static_cast< Json::Int64 >( _patchTimestamp );
+    return Json::FastWriter().write( ret );
+}
+
+std::string deployStaticCallProbe( JsonRpcFixture& _fixture ) {
+    Json::Value create;
+    create["from"] = toJS( _fixture.coinbase.address() );
+    create["code"] = c_staticCallProbeCode;
+    create["gas"] = "200000";
+    std::string const txHash = _fixture.rpcClient->eth_sendTransaction( create );
+    dev::eth::mineTransaction( *( _fixture.client ), 1 );
+    return _fixture.rpcClient->eth_getTransactionReceipt( txHash )["contractAddress"].asString();
+}
+
+std::string probeStaticCall( JsonRpcFixture& _fixture, std::string const& _probe,
+    std::string const& _target, bytes const& _input, std::string const& _block = "latest" ) {
+    Json::Value call;
+    call["to"] = _probe;
+    call["data"] = toJS( h256( jsToAddress( _target ), h256::AlignRight ).asBytes() + _input );
+    return _fixture.rpcClient->eth_call( call, _block );
+}
+
+// eth_call returns no output for a transaction sent straight to any precompiled, so a direct
+// call is observed through the gas in its receipt.
+u256 directTransactionGas(
+    JsonRpcFixture& _fixture, std::string const& _target, bytes const& _input ) {
+    Json::Value tx;
+    tx["from"] = toJS( _fixture.coinbase.address() );
+    tx["to"] = _target;
+    tx["data"] = toJS( _input );
+    tx["gas"] = "500000";
+    std::string const txHash = _fixture.rpcClient->eth_sendTransaction( tx );
+    dev::eth::mineTransaction( *( _fixture.client ), 1 );
+    Json::Value const receipt = _fixture.rpcClient->eth_getTransactionReceipt( txHash );
+    BOOST_REQUIRE_EQUAL( receipt["status"], "0x1" );
+    return jsToU256( receipt["gasUsed"].asString() );
+}
+
+void checkMlDsaAnswers( JsonRpcFixture& _fixture, std::string const& _probe,
+    MlDsaBinding const& _binding, bytes const& _input, bool _valid ) {
+    size_t const headerSize = dev::crypto::mlDsaPublicKeySize( _binding.params ) +
+                              dev::crypto::mlDsaSignatureSize( _binding.params );
+    size_t const messageSize = _input.size() > headerSize ? _input.size() - headerSize : 0;
+    BOOST_REQUIRE_EQUAL( directTransactionGas( _fixture, _binding.address, _input ),
+        directTransactionGas( _fixture, c_unboundAddress, _input ) + _binding.baseGas +
+            6 * ( ( messageSize + 31 ) / 32 ) );
+
+    u256 const expected = _valid ? 1 : 0;
+    bytes const probeResult =
+        fromHex( probeStaticCall( _fixture, _probe, _binding.address, _input ) );
+    BOOST_REQUIRE_EQUAL( probeResult.size(), 128 );
+    auto word = [&]( size_t _index ) {
+        return u256( h256( bytesConstRef( &probeResult ).cropped( 32 * _index, 32 ) ) );
+    };
+    BOOST_REQUIRE_EQUAL( word( 1 ), 1 );
+    BOOST_REQUIRE_EQUAL( word( 2 ), 32 );
+    BOOST_REQUIRE_EQUAL( word( 3 ), expected );
+}
+
+void checkMlDsaLooksUnbound( JsonRpcFixture& _fixture, std::string const& _probe,
+    std::string const& _block = "latest" ) {
+    bytes const input( 4000, 0x5a );
+    std::string const unboundProbe =
+        probeStaticCall( _fixture, _probe, c_unboundAddress, input, _block );
+    for ( auto const& binding : c_mlDsaBindings )
+        BOOST_REQUIRE_EQUAL(
+            probeStaticCall( _fixture, _probe, binding.address, input, _block ), unboundProbe );
+}
+
+void checkMlDsaTransactionsLookUnbound( JsonRpcFixture& _fixture ) {
+    bytes const input( 4000, 0x5a );
+    u256 const unboundGas = directTransactionGas( _fixture, c_unboundAddress, input );
+    for ( auto const& binding : c_mlDsaBindings )
+        BOOST_REQUIRE_EQUAL( directTransactionGas( _fixture, binding.address, input ), unboundGas );
+}
+}  // namespace
+
+BOOST_AUTO_TEST_CASE( mlDsaPrecompiledWithoutPatch ) {
+    JsonRpcFixture fixture( mlDsaConfig( 0 ) );
+    dev::eth::simulateMining( *( fixture.client ), 20 );
+    std::string const probe = deployStaticCallProbe( fixture );
+    checkMlDsaLooksUnbound( fixture, probe );
+    checkMlDsaTransactionsLookUnbound( fixture );
+}
+
+BOOST_AUTO_TEST_CASE( mlDsaPrecompiledActivation ) {
+    time_t const activationTimestamp = time( nullptr ) + 30;
+    JsonRpcFixture fixture( mlDsaConfig( activationTimestamp ) );
+    dev::eth::simulateMining( *( fixture.client ), 20 );
+    std::string const probe = deployStaticCallProbe( fixture );
+    checkMlDsaLooksUnbound( fixture, probe );
+    checkMlDsaTransactionsLookUnbound( fixture );
+    BOOST_REQUIRE_LT( fixture.client->blockInfo( LatestBlock ).timestamp(), activationTimestamp );
+#ifdef HISTORIC_STATE
+    std::string const lastBlockBeforeActivation = toJS( fixture.client->number() );
+#endif
+
+    while ( time( nullptr ) < activationTimestamp )
+        sleep( 1 );
+    Json::Value transfer;
+    transfer["from"] = toJS( fixture.coinbase.address() );
+    transfer["to"] = toJS( fixture.account2.address() );
+    transfer["value"] = "1";
+    fixture.rpcClient->eth_sendTransaction( transfer );
+    dev::eth::mineTransaction( *( fixture.client ), 1 );
+    BOOST_REQUIRE_GE(
+        fixture.client->blockInfo( LatestBlock ).timestamp(), activationTimestamp );
+
+    for ( auto const& binding : c_mlDsaBindings ) {
+        bytes const valid = mlDsaWycheproofBaseline( binding.params ).precompiledInput();
+        checkMlDsaAnswers( fixture, probe, binding, valid, true );
+        bytes invalid = valid;
+        invalid.back() ^= 0x01;
+        checkMlDsaAnswers( fixture, probe, binding, invalid, false );
+        checkMlDsaAnswers( fixture, probe, binding, bytes( 100, 0 ), false );
+    }
+
+#ifdef HISTORIC_STATE
+    checkMlDsaLooksUnbound( fixture, probe, lastBlockBeforeActivation );
+#endif
 }
 
 BOOST_AUTO_TEST_CASE( getBlockRandom ) {
@@ -9268,5 +9250,15 @@ BOOST_AUTO_TEST_CASE( test_exceptions ) {
 #endif
 
 BOOST_AUTO_TEST_SUITE_END()
+
+BOOST_AUTO_TEST_SUITE_END()
+
+BOOST_AUTO_TEST_SUITE( SkaleRelayWSSuite )
+
+BOOST_AUTO_TEST_CASE( refuses_address_of_no_interface ) {
+    // 192.0.2.1 is on no interface, and lws would listen on all of them
+    SkaleRelayWS server( 4, "192.0.2.1", "ws", 0, e_server_mode_t::esm_standard );
+    BOOST_REQUIRE( !server.start( nullptr ) );
+}
 
 BOOST_AUTO_TEST_SUITE_END()

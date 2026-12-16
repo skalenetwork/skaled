@@ -142,6 +142,7 @@ rm -rf ./jsoncpp
 rm -rf ./libjson-rpc-cpp
 rm -rf ./libcryptopp
 rm -rf ./proxygen
+rm -rf ./mvfst
 rm -rf ./wangle
 rm -rf ./zstd
 rm -rf ./liblzma

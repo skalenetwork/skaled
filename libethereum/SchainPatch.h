@@ -228,6 +228,12 @@ DEFINE_SIMPLE_PATCH( ContractCreationReadOnlyPatch );
 DEFINE_SIMPLE_PATCH( ParisForkPatch );
 
 /*
+ * Purpose: enable the ML-DSA (FIPS 204) verification precompileds at 0x1012-0x1014.
+ * When not enabled: calls to these addresses behave as calls to an unbound address.
+ */
+DEFINE_SIMPLE_PATCH( MlDsaPrecompilePatch );
+
+/*
  * Purpose: Enforce path boundary containment and reject traversal, absolute paths,
  * and embedded NUL bytes in mutating FileStorage precompiled contracts.
  * Version introduced: 5.3.1
