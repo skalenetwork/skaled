@@ -1,0 +1,49 @@
+# ==========================================================================
+# pq suite — configuration
+# ==========================================================================
+# Merged on top of run.toml at runtime by the test runner.
+# Infrastructure settings (binary, private key) live in run.toml.
+
+# --------------------------------------------------------------------------
+# Environment type override
+# --------------------------------------------------------------------------
+[type]
+# One skaled node: no other client has these features to compare with.
+env_type = "single"
+
+# --------------------------------------------------------------------------
+# SGX override
+# --------------------------------------------------------------------------
+[pq]
+use_sgx = false
+
+# --------------------------------------------------------------------------
+# skaled node config (overrides run.toml defaults)
+# --------------------------------------------------------------------------
+[skaled.nodes.0]
+config_template = "test/api-tests/pq/configs/config-template.json.j2"
+config          = "test/api-tests/pq/configs/config.generated.json"
+datadir         = "test/api-tests/pq/datadir"
+http_port       = 2234
+
+# --------------------------------------------------------------------------
+# Patch timestamps
+# --------------------------------------------------------------------------
+[skaled.patches.timestamps]
+mlDsaPrecompilePatchTimestamp = 1
+
+# --------------------------------------------------------------------------
+# Contract compilation (Step 2)
+# --------------------------------------------------------------------------
+[deploy]
+# Run from the suite's sol/ directory.
+command = "bun hardhat compile"
+
+# --------------------------------------------------------------------------
+# ML-DSA signer
+# --------------------------------------------------------------------------
+[signer]
+# Both run from the suite directory.  The signer needs OpenSSL 3.5 or newer; where the host
+# has it, build = "true" and command = "signer/mldsa.sh" do without Docker.
+build   = "docker build --tag skaled-pq-signer signer"
+command = "docker run --rm --interactive --network none skaled-pq-signer"

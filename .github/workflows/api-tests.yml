@@ -104,6 +104,19 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
 
+      - name: Install pq ts dependencies
+        run: bun install --frozen-lockfile
+        working-directory: test/api-tests/pq/sol/
+
+      - name: API tests (pq)
+        uses: ./.github/actions/api-tests-run
+        with:
+          suite: pq
+          skaled_binary: build/skaled/skaled
+          build_skaled: "false"
+        env:
+          FUNC_TEST_PRIVATE_KEY: ${{ secrets.FUNC_TEST_PRIVATE_KEY }}
+
       - name: Install hardfork-support ts dependencies
         run: bun install --frozen-lockfile
         working-directory: test/api-tests/hardfork-support/sol/
