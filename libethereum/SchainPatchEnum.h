@@ -32,6 +32,8 @@ enum class SchainPatchEnum {
     MlDsaPrecompilePatch,
 #ifdef BITE
     Bite2Patch,
+    DecryptedTxFieldsPatch,
+    DecryptedTxFieldsLegacyStartPatch,
 #endif  // BITE
 #ifdef FAIR
     DisableSelfDestructPatch,
