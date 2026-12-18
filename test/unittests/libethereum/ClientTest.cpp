@@ -505,14 +505,6 @@ static std::string const c_genesisInfoSkaleTest =
 )E";
 #endif
 
-static u256 estimateGasPrice( ClientTest* _client ) {
-#ifdef FAIR
-    return std::max( u256( 1000000 ), _client->gasBidPrice() );
-#else
-    ( void ) _client;
-    return u256( 1000000 );
-#endif
-}
 
 BOOST_AUTO_TEST_SUITE( EstimateGas )
 
@@ -528,7 +520,7 @@ BOOST_AUTO_TEST_CASE( transactionWithData ) {
     while ( !CorrectForkInPowPatch::isEnabledInWorkingBlock() )
         usleep( 100 );
     u256 estimate =
-        testClient->estimateGas( addr, 0, addr, data, 10000000, estimateGasPrice( testClient ), GasEstimationCallback() )
+        testClient->estimateGas( addr, 0, addr, data, 10000000, 1000000, GasEstimationCallback() )
             .first;
     BOOST_CHECK_EQUAL( estimate, u256( 21000 + 7 * 16 + 3 * 4 ) );
 }
@@ -568,7 +560,7 @@ BOOST_AUTO_TEST_CASE( constantConsumption ) {
         usleep( 100 );
 
     u256 estimate = testClient
-                        ->estimateGas( from, 0, contractAddress, data, 10000000, estimateGasPrice( testClient ),
+                        ->estimateGas( from, 0, contractAddress, data, 10000000, 1000000,
                             GasEstimationCallback() )
                         .first;
 
@@ -610,7 +602,7 @@ BOOST_AUTO_TEST_CASE( linearConsumption ) {
         usleep( 100 );
 
     u256 estimate = testClient
-                        ->estimateGas( from, 0, contractAddress, data, 10000000, estimateGasPrice( testClient ),
+                        ->estimateGas( from, 0, contractAddress, data, 10000000, 1000000,
                             GasEstimationCallback() )
                         .first;
 
@@ -654,7 +646,7 @@ BOOST_AUTO_TEST_CASE( exceedsGasLimit ) {
         usleep( 100 );
 
     u256 estimate = testClient
-                        ->estimateGas( from, 0, contractAddress, data, maxGas, estimateGasPrice( testClient ),
+                        ->estimateGas( from, 0, contractAddress, data, maxGas, 1000000,
                             GasEstimationCallback() )
                         .first;
 
@@ -694,7 +686,7 @@ BOOST_AUTO_TEST_CASE( runsInterference ) {
         usleep( 100 );
 
     u256 estimate = testClient
-                        ->estimateGas( from, 0, contractAddress, data, maxGas, estimateGasPrice( testClient ),
+                        ->estimateGas( from, 0, contractAddress, data, maxGas, 1000000,
                             GasEstimationCallback() )
                         .first;
 
@@ -742,7 +734,7 @@ BOOST_AUTO_TEST_CASE( consumptionWithRefunds ) {
         usleep( 100 );
 
     u256 estimate = testClient
-                        ->estimateGas( from, 0, contractAddress, data, maxGas, estimateGasPrice( testClient ),
+                        ->estimateGas( from, 0, contractAddress, data, maxGas, 1000000,
                             GasEstimationCallback() )
                         .first;
 
@@ -804,7 +796,7 @@ BOOST_AUTO_TEST_CASE( consumptionWithRefunds2 ) {
         usleep( 100 );
 
     u256 estimate = testClient
-                        ->estimateGas( from, 0, contractAddress, data, maxGas, estimateGasPrice( testClient ),
+                        ->estimateGas( from, 0, contractAddress, data, maxGas, 1000000,
                             GasEstimationCallback() )
                         .first;
 
@@ -853,7 +845,7 @@ BOOST_AUTO_TEST_CASE( nonLinearConsumption ) {
     while ( !CorrectForkInPowPatch::isEnabledInWorkingBlock() )
         usleep( 100 );
     u256 estimate = testClient
-                        ->estimateGas( from, 0, contractAddress, data, maxGas, estimateGasPrice( testClient ),
+                        ->estimateGas( from, 0, contractAddress, data, maxGas, 1000000,
                             GasEstimationCallback() )
                         .first;
 
@@ -862,7 +854,7 @@ BOOST_AUTO_TEST_CASE( nonLinearConsumption ) {
     maxGas = 50000;
     estimate = testClient
                    ->estimateGas(
-                       from, 0, contractAddress, data, maxGas, estimateGasPrice( testClient ), GasEstimationCallback() )
+                       from, 0, contractAddress, data, maxGas, 1000000, GasEstimationCallback() )
                    .first;
 
     BOOST_CHECK_EQUAL( estimate, u256( maxGas ) );
@@ -870,7 +862,7 @@ BOOST_AUTO_TEST_CASE( nonLinearConsumption ) {
     maxGas = 200000;
     estimate = testClient
                    ->estimateGas(
-                       from, 0, contractAddress, data, maxGas, estimateGasPrice( testClient ), GasEstimationCallback() )
+                       from, 0, contractAddress, data, maxGas, 1000000, GasEstimationCallback() )
                    .first;
 
     BOOST_CHECK_EQUAL( estimate, u256( maxGas ) );
@@ -927,7 +919,7 @@ BOOST_AUTO_TEST_CASE( consumptionWithReverts ) {
     u256 estimate;
     testClient->withBlockImportBarrier( [&]() {
         estimate = testClient
-                       ->estimateGas( from, 0, contractAddress, data, maxGas, estimateGasPrice( testClient ),
+                       ->estimateGas( from, 0, contractAddress, data, maxGas, 1000000,
                            GasEstimationCallback() )
                        .first;
     } );
@@ -940,7 +932,7 @@ BOOST_AUTO_TEST_CASE( consumptionWithReverts ) {
 
     testClient->withBlockImportBarrier( [&]() {
         estimate = testClient
-                       ->estimateGas( from, 0, contractAddress, data, maxGas, estimateGasPrice( testClient ),
+                       ->estimateGas( from, 0, contractAddress, data, maxGas, 1000000,
                            GasEstimationCallback() )
                        .first;
     } );
@@ -953,12 +945,54 @@ BOOST_AUTO_TEST_CASE( consumptionWithReverts ) {
 
     testClient->withBlockImportBarrier( [&]() {
         estimate = testClient
-                       ->estimateGas( from, 0, contractAddress, data, maxGas, estimateGasPrice( testClient ),
+                       ->estimateGas( from, 0, contractAddress, data, maxGas, 1000000,
                            GasEstimationCallback() )
                        .first;
     } );
 
     BOOST_CHECK_EQUAL( estimate, u256( 121632 ) );
+}
+
+BOOST_AUTO_TEST_CASE( estimateIndependentOfGasPrice ) {
+    // FAIR pre-enables London; enable it here too so the regular build checks the same thing
+    Json::Value config;
+    Json::Reader().parse( c_genesisInfoSkaleTest, config );
+    config["skaleConfig"]["sChain"]["LondonForkPatchTimestamp"] = 1;
+    TestClientFixture fixture( Json::FastWriter().write( config ) );
+    ClientTest* testClient = asClientTest( fixture.ethereum() );
+
+    dev::eth::simulateMining( *( fixture.ethereum() ), 10 );
+
+    Address from( "0xca4409573a5129a72edf85d6c51e26760fc9c903" );
+    Address contractAddress( "0xD2001300000000000000000000000000000000D2" );
+
+    // data to call method spendGas(50000)
+    bytes data =
+        jsToBytes( "0x815b8ab4000000000000000000000000000000000000000000000000000000000000c350" );
+
+    while ( !CorrectForkInPowPatch::isEnabledInWorkingBlock() )
+        usleep( 100 );
+    BOOST_REQUIRE( LondonForkPatch::isEnabledInWorkingBlock() );
+
+    auto estimate = [&]( u256 const& _gasPrice ) {
+        return testClient
+            ->estimateGas(
+                from, 0, contractAddress, data, 10000000, _gasPrice, GasEstimationCallback() )
+            .first;
+    };
+
+    // one barrier keeps every estimate on the same pending block
+    testClient->withBlockImportBarrier( [&]() {
+        // the pending block inherits this base fee; gasPrice 0 and 1 must both be below it
+        BOOST_REQUIRE_GT( testClient->blockInfo( LatestBlock ).baseFeePerGas(), u256( 1 ) );
+
+        u256 const expected = estimate( Invalid256 );  // omitted gasPrice uses gasBidPrice()
+        BOOST_REQUIRE_GT( expected, u256( 21000 ) );
+
+        BOOST_CHECK_EQUAL( estimate( 0 ), expected );
+        BOOST_CHECK_EQUAL( estimate( 1 ), expected );
+        BOOST_CHECK_EQUAL( estimate( testClient->gasBidPrice() * 10 ), expected );
+    } );
 }
 
 BOOST_AUTO_TEST_SUITE_END()
@@ -1244,6 +1278,127 @@ BOOST_AUTO_TEST_CASE( initAndUpdateHistoricConfigFields ) {
     BOOST_REQUIRE_EQUAL( testClient->getHistoricNodeId( 0 ), "30" );
     BOOST_REQUIRE_EQUAL( testClient->getHistoricNodeIndex( 0 ), "0" );
 }
+
+#ifndef FAIR
+BOOST_AUTO_TEST_CASE( groupIndexAfterBlocks ) {
+    std::vector< NodeGroup > nodeGroups( 4 );
+    nodeGroups[0].finishTs = 100;
+    nodeGroups[1].finishTs = 200;
+    nodeGroups[2].finishTs = 300;
+    nodeGroups[3].finishTs = uint64_t( -1 );
+
+    BOOST_REQUIRE_EQUAL( Client::getGroupIndexAfterBlocks( nodeGroups, 0, {} ), 0 );
+    BOOST_REQUIRE_EQUAL( Client::getGroupIndexAfterBlocks( nodeGroups, 0, { 50, 99 } ), 0 );
+    BOOST_REQUIRE_EQUAL( Client::getGroupIndexAfterBlocks( nodeGroups, 0, { 99, 100 } ), 1 );
+    BOOST_REQUIRE_EQUAL( Client::getGroupIndexAfterBlocks( nodeGroups, 0, { 150 } ), 1 );
+    BOOST_REQUIRE_EQUAL( Client::getGroupIndexAfterBlocks( nodeGroups, 1, { 150, 200 } ), 2 );
+    BOOST_REQUIRE_EQUAL( Client::getGroupIndexAfterBlocks( nodeGroups, 3, { 1000000 } ), 3 );
+    // at most one group per block, like the update after each block
+    BOOST_REQUIRE_EQUAL( Client::getGroupIndexAfterBlocks( nodeGroups, 0, { 350 } ), 1 );
+    BOOST_REQUIRE_EQUAL( Client::getGroupIndexAfterBlocks( nodeGroups, 0, { 350, 360 } ), 2 );
+    BOOST_REQUIRE_EQUAL( Client::getGroupIndexAfterBlocks( nodeGroups, 0, { 350, 360, 370 } ), 3 );
+    BOOST_REQUIRE_EQUAL(
+        Client::getGroupIndexAfterBlocks( nodeGroups, 0, { 350, 360, 370, 380 } ), 3 );
+    BOOST_REQUIRE_EQUAL( Client::getGroupIndexAfterBlocks( {}, 0, { 1000000 } ), 0 );
+
+    nodeGroups[1].finishTs = 100;
+    BOOST_REQUIRE_EQUAL( Client::getGroupIndexAfterBlocks( nodeGroups, 0, { 100 } ), 1 );
+    BOOST_REQUIRE_EQUAL( Client::getGroupIndexAfterBlocks( nodeGroups, 0, { 100, 101 } ), 2 );
+
+    // no current group left
+    nodeGroups.pop_back();
+    BOOST_REQUIRE_THROW(
+        Client::getGroupIndexAfterBlocks( nodeGroups, 2, { 300 } ), std::exception );
+}
+
+namespace {
+
+std::array< std::string, 4 > const c_firstGroupBLSPublicKey = {
+    "12457351342169393659284905310882617316356538373005664536506840512800919345414",
+    "11573096151310346982175966190385407867176668720531590318594794283907348596326",
+    "13929944172721019694880576097738949215943314024940461401664534665129747139387",
+    "7375214420811287025501422512322868338311819657776589198925786170409964211914"
+};
+
+std::array< std::string, 4 > const c_secondGroupBLSPublicKey = {
+    "10860211539819517237363395256510340030868592687836950245163587507107792195621",
+    "2419969454136313127863904023626922181546178935031521540751337209075607503568",
+    "3399776985251727272800732947224655319335094876742988846345707000254666193993",
+    "16982202412630419037827505223148517434545454619191931299977913428346639096984"
+};
+
+int currentGroupIndex( ClientTest* _client ) {
+    auto key = _client->getCurrentBLSPublicKey();
+    if ( key == c_firstGroupBLSPublicKey )
+        return 0;
+    if ( key == c_secondGroupBLSPublicKey )
+        return 1;
+    return -1;
+}
+
+void requireGroupIndex( ClientTest* _client, int _expected ) {
+    BOOST_REQUIRE_EQUAL( currentGroupIndex( _client ), _expected );
+#ifdef BITE
+    BOOST_REQUIRE_EQUAL( _client->getCurrentEpochId(), uint64_t( _expected ) );
+#endif
+}
+
+struct SchainPatchRestore {
+    ChainOperationParams params;
+    ~SchainPatchRestore() { SchainPatch::init( params ); }
+};
+
+// the first group finishes at 4294967290, blocks before _blockTimestamps are before it
+void checkGroupIndexOnStartup( const std::vector< uint64_t >& _blockTimestamps, int _expected ) {
+    TestClientFixture fixture( c_genesisInfoSkaleIMABLSPublicKeyTest );
+
+    sleep( 3 );
+
+    ClientTest* testClient = asClientTest( fixture.ethereum() );
+
+    BOOST_REQUIRE( testClient );
+
+    SchainPatchRestore restore{ testClient->chainParams() };
+
+    requireGroupIndex( testClient, 0 );
+
+    for ( uint64_t timestamp : _blockTimestamps ) {
+        testClient->importTransactionsAsBlock( Transactions(),
+#ifdef BITE
+            DecryptedTransactions{ std::make_shared< DecryptedCTXTxsMap >(),
+                std::make_shared< DecryptedRegularTxsMap >() },
+#endif
+            1000, timestamp );
+    }
+
+    sleep( 3 );
+
+    // update after each block
+    requireGroupIndex( testClient, _expected );
+
+    // startup gives the same index
+    testClient->reinitHistoricGroupIndex();
+    requireGroupIndex( testClient, _expected );
+}
+
+}  // namespace
+
+BOOST_AUTO_TEST_CASE( groupIndexOnStartupFirstBlockAfterFinishTs ) {
+    checkGroupIndexOnStartup( { 4294967294 }, 1 );
+}
+
+BOOST_AUTO_TEST_CASE( groupIndexOnStartupBlockAtFinishTs ) {
+    checkGroupIndexOnStartup( { 4294967290 }, 1 );
+}
+
+BOOST_AUTO_TEST_CASE( groupIndexOnStartupBlocksAfterFinishTs ) {
+    checkGroupIndexOnStartup( { 4294967294, 4294967295 }, 1 );
+}
+
+BOOST_AUTO_TEST_CASE( groupIndexOnStartupBeforeFinishTs ) {
+    checkGroupIndexOnStartup( { 4294967280 }, 0 );
+}
+#endif
 
 BOOST_AUTO_TEST_SUITE_END()
 

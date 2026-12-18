@@ -33,6 +33,8 @@ enum class SchainPatchEnum {
     ProtocolHardeningV1Patch,
 #ifdef BITE
     Bite2Patch,
+    DecryptedTxFieldsPatch,
+    DecryptedTxFieldsLegacyStartPatch,
 #endif  // BITE
 #ifdef FAIR
     DisableSelfDestructPatch,
