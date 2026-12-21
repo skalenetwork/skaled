@@ -39,7 +39,7 @@ class LevelDBSnap;
 // after processing of a particular block id.
 class LevelDBSnapManager {
 public:
-    const std::shared_ptr< LevelDBSnap >& getLastBlockSnap() const;
+    std::shared_ptr< LevelDBSnap > getLastBlockSnap() const;
 
 
     LevelDBSnapManager(){};

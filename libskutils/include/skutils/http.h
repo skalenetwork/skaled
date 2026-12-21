@@ -771,6 +771,10 @@ typedef std::vector< pg_accumulate_entry > pg_accumulate_entries;
 
 bool pg_logging_get();
 void pg_logging_set( bool _bIsLoggingMode );
+// largest request body accepted, in bytes; larger requests are answered with HTTP 413;
+// 0 means unlimited
+size_t pg_max_body_size_get();
+void pg_max_body_size_set( size_t _maxBodySize );
 wrapped_proxygen_server_handle pg_start( pg_on_request_handler_t _h,
     pg_on_request_eth_getLogs_handler_t _h_getLogs, const pg_accumulate_entry& _pge,
     int32_t _threads = 0, int32_t _threadsLimit = 0 );

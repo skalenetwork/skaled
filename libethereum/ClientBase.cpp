@@ -223,18 +223,14 @@ LocalisedLogEntries ClientBase::logs( LogFilter const& _f ) const {
     }
 
     // Handle blocks from main chain
-    set< unsigned > matchingBlocks;
-    if ( !_f.isRangeFilter() )
-        for ( auto const& i : _f.bloomPossibilities() ) {
-            std::vector< unsigned > matchingBlocksVector = bc().withBlockBloom( i, end, begin );
-            matchingBlocks.insert( matchingBlocksVector.begin(), matchingBlocksVector.end() );
-        }
-    else
+    if ( !_f.isRangeFilter() ) {
+        const auto bloomMatcher = _f.bloomMatcher();
+        for ( unsigned n : bc().withBlockBloom( bloomMatcher, end, begin ) )
+            appendLogsFromBlock( _f, bc().numberHash( n ), BlockPolarity::Live, ret );
+    } else
         // if it is a range filter, we want to get all logs from all blocks in given range
-        for ( unsigned i = end; i <= begin; i++ )
-            matchingBlocks.insert( i );
-    for ( auto n : matchingBlocks )
-        appendLogsFromBlock( _f, bc().numberHash( n ), BlockPolarity::Live, ret );
+        for ( unsigned n = end; n <= begin; n++ )
+            appendLogsFromBlock( _f, bc().numberHash( n ), BlockPolarity::Live, ret );
 
     if ( addPending ) {
         // Handle pending transactions differently as they're not on the block chain.
