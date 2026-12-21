@@ -28,10 +28,13 @@ enum class SchainPatchEnum {
     GroupIndexInitPatch,
     LondonForkPatch,
     ContractCreationReadOnlyPatch,
-    ParisForkPatch,     // EIP-3675 + EIP-4399
+    ParisForkPatch,  // EIP-3675 + EIP-4399
+    MlDsaPrecompilePatch,
     ShanghaiForkPatch,  // EIP-3651 + EIP-3855 + EIP-3860 + EIP-4895
 #ifdef BITE
     Bite2Patch,
+    DecryptedTxFieldsPatch,
+    DecryptedTxFieldsLegacyStartPatch,
 #endif  // BITE
 #ifdef FAIR
     DisableSelfDestructPatch,
