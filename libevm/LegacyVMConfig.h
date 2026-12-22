@@ -161,12 +161,6 @@ namespace eth {
 //
 #elif EVM_JUMP_DISPATCH
 
-#ifndef FAIR
-#define OPCODES_5C_5E &&BEGINDATA, &&BEGINSUB, &&INVALID,
-#else
-#define OPCODES_5C_5E &&TLOAD, &&TSTORE, &&MCOPY,
-#endif
-
 #define INIT_CASES                              \
                                                 \
     static const void* const jumpTable[256] = { \
@@ -243,8 +237,8 @@ namespace eth {
         &&CHAINID,                              \
         &&SELFBALANCE,                          \
         &&BASEFEE,                              \
-        &&INVALID,                              \
-        &&INVALID,                              \
+        &&BLOBHASH,                             \
+        &&BLOBBASEFEE,                          \
         &&INVALID,                              \
         &&INVALID,                              \
         &&INVALID,                              \
@@ -262,8 +256,11 @@ namespace eth {
         &&MSIZE,                                \
         &&GAS,                                  \
         &&JUMPDEST,                             \
-        OPCODES_5C_5E && PUSH0, /* EIP-3855  */ \
-        &&PUSH1,                /* 60, */       \
+        &&TLOAD,                                \
+        &&TSTORE,                               \
+        &&MCOPY,                                \
+        &&PUSH0,                                \
+        &&PUSH1, /* 60, */                      \
         &&PUSH2,                                \
         &&PUSH3,                                \
         &&PUSH4,                                \

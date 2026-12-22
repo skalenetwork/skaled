@@ -1,0 +1,15 @@
+diff --git a/packages/testing/src/execution_testing/forks/forks/eips/spurious_dragon/eip_170.py b/packages/testing/src/execution_testing/forks/forks/eips/spurious_dragon/eip_170.py
+--- a/packages/testing/src/execution_testing/forks/forks/eips/spurious_dragon/eip_170.py
++++ b/packages/testing/src/execution_testing/forks/forks/eips/spurious_dragon/eip_170.py
+@@ -12,5 +12,9 @@ class EIP170(BaseFork):
+ 
+     @classmethod
+     def max_code_size(cls) -> int:
+-        """Upper bound is introduced for max contract code size."""
+-        return 0x6000
++        """
++        Return the contract code size limit.
++
++        skaled limits deployed code to 64 KiB instead of 0x6000.
++        """
++        return 0x10000

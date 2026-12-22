@@ -283,6 +283,15 @@ DEFINE_SIMPLE_PATCH( MlDsaPrecompilePatch );
  */
 DEFINE_EVM_PATCH( ShanghaiForkPatch );
 
+/*
+ * Cancun fork: EIP-1153 TLOAD/TSTORE, EIP-5656 MCOPY, EIP-6780 SELFDESTRUCT, EIP-7516 BLOBBASEFEE
+ * and EIP-4844 BLOBHASH. SKALE has no beacon chain or blobs: blob transactions are rejected,
+ * BLOBHASH is 0, the Cancun header fields are zero and follow the withdrawalsRoot rules, and there
+ * is no beacon roots call or point evaluation precompile (0x0A is readChunk). EIP-7044, EIP-7045
+ * and EIP-7514 are consensus-layer only.
+ */
+DEFINE_EVM_PATCH( CancunForkPatch );
+
 #ifdef FAIR
 DEFINE_SIMPLE_PATCH( DisableSelfDestructPatch );
 #endif

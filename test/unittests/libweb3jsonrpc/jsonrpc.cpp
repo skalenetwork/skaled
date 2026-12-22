@@ -933,6 +933,12 @@ BOOST_AUTO_TEST_CASE( jsonrpc_eth_maxPriorityFeePerGas ) {
     BOOST_REQUIRE_EQUAL( fixture.rpcClient->eth_maxPriorityFeePerGas(), "0x0" );
 }
 
+// EIP-4844: SKALE has no blobs, so the blob base fee is always the minimum, 1 wei.
+BOOST_AUTO_TEST_CASE( jsonrpc_eth_blobBaseFee ) {
+    JsonRpcFixture fixture;
+    BOOST_REQUIRE_EQUAL( fixture.rpcClient->eth_blobBaseFee(), "0x1" );
+}
+
 
 BOOST_AUTO_TEST_CASE(
     jsonrpc_accounts, *boost::unit_test::precondition( dev::test::run_not_express ) ) {
@@ -2001,6 +2007,25 @@ BOOST_AUTO_TEST_CASE( eth_estimateGas ) {
     BOOST_CHECK_EQUAL( response, "0x1db20" );
     BOOST_CHECK_EQUAL( response2, "0x1db20" );
     BOOST_CHECK_EQUAL( response3, "0x1db20" );
+}
+
+// EIP-1153: with Cancun active, initcode that uses TSTORE and TLOAD runs
+BOOST_AUTO_TEST_CASE( eth_estimateGas_cancunOpcodes ) {
+    Json::Value config;
+    Json::Reader().parse( c_genesisConfigString, config );
+    config["skaleConfig"]["sChain"]["cancunForkPatchTimestamp"] = 1;
+    JsonRpcFixture fixture( Json::FastWriter().write( config ) );
+    // the fixture returns while the first block is being imported; Cancun rules start once it
+    // is the parent of the pending block
+    for ( int i = 0; i < 100 && !CancunForkPatch::isEnabledInWorkingBlock(); ++i )
+        std::this_thread::sleep_for( std::chrono::milliseconds( 100 ) );
+    BOOST_REQUIRE( CancunForkPatch::isEnabledInWorkingBlock() );
+
+    Json::Value create;
+    create["from"] = toJS( fixture.coinbase.address() );
+    create["data"] = "0x602a60015d60015c00";  // TSTORE(1, 42) TLOAD(1) STOP
+    // more than the creation cost and the 100 gas of each of TSTORE and TLOAD
+    BOOST_CHECK_GT( jsToU256( fixture.rpcClient->eth_estimateGas( create ) ), 53000 + 200 );
 }
 
 // EIP-3860: no gas limit makes an oversized creation valid, so its estimate is an error, not 0

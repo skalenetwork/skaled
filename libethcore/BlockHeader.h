@@ -209,6 +209,14 @@ public:
     }
     /// EIP-4895: whether this header ends with withdrawalsRoot (always EmptyTrie on SKALE).
     bool hasWithdrawalsRoot() const;
+    /// EIP-4844 and EIP-4788: whether this header ends with blobGasUsed, excessBlobGas and
+    /// parentBeaconBlockRoot, which follow withdrawalsRoot from Cancun on.
+    bool hasCancunFields() const;
+    /// SKALE rejects blob transactions and has no beacon chain.
+    u256 blobGasUsed() const { return 0; }
+    u256 excessBlobGas() const { return 0; }
+    u256 blobBaseFee() const { return 1; }  ///< MIN_BASE_FEE_PER_BLOB_GAS
+    h256 parentBeaconBlockRoot() const { return {}; }
     template < class T >
     T seal( unsigned _offset = 0 ) const {
         T ret;

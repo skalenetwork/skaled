@@ -213,6 +213,33 @@ BOOST_AUTO_TEST_CASE( eip2929SubStateClear ) {
     BOOST_REQUIRE( !sets.accessedStorageKeys.empty() );
 }
 
+// EIP-2929: a reverted frame rolls the shared access sets back to the savepoint taken when it
+// started, undoing only what was added after it.
+BOOST_AUTO_TEST_CASE( eip2929AccessSetsRollBackToSavepoint ) {
+    AccessSets sets;
+    Address const addr1( "0x1000000000000000000000000000000000000001" );
+    Address const addr2( "0x2000000000000000000000000000000000000002" );
+    sets.accessedAddresses.insert( addr1 );
+
+    AccessSets::Savepoint const outer = sets.savepoint();
+    sets.accessedAddresses.insert( addr2 );
+    sets.accessedStorageKeys.insert( { addr1, u256( 1 ) } );
+
+    AccessSets::Savepoint const inner = sets.savepoint();
+    sets.accessedAddresses.insert( addr1 );  // already warm, so nothing to undo
+    sets.accessedStorageKeys.insert( { addr2, u256( 2 ) } );
+
+    sets.rollback( inner );
+    BOOST_REQUIRE_EQUAL( sets.accessedAddresses.size(), 2u );
+    BOOST_REQUIRE_EQUAL( sets.accessedStorageKeys.size(), 1u );
+    BOOST_REQUIRE( sets.accessedStorageKeys.count( { addr1, u256( 1 ) } ) );
+
+    sets.rollback( outer );
+    BOOST_REQUIRE_EQUAL( sets.accessedAddresses.size(), 1u );
+    BOOST_REQUIRE( sets.accessedAddresses.count( addr1 ) );
+    BOOST_REQUIRE( sets.accessedStorageKeys.empty() );
+}
+
 // EIP-2929: test schedule SSTORE_RESET_GAS adjustment
 BOOST_AUTO_TEST_CASE( eip2929SstoreResetGasAdjustment ) {
     // Pre-Berlin: sstoreResetGas = 5000

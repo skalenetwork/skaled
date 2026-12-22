@@ -136,6 +136,7 @@ CallResult ExtVM::call( CallParameters& _p ) {
 #endif
     };
     e.setAccessSets( accessSets );
+    e.setTransientState( transientState );
     if ( !e.call( _p, gasPrice, origin ) ) {
         go( depth, e, _p.onOp );
         e.accrueSubState( sub );
@@ -190,6 +191,7 @@ CreateResult ExtVM::create( u256 _endowment, u256& io_gas, bytesConstRef _code, 
 #endif
     };
     e.setAccessSets( accessSets );
+    e.setTransientState( transientState );
 
     ( void ) isReadOnly;
 
@@ -222,6 +224,10 @@ void ExtVM::suicide( [[maybe_unused]] Address _a ) {
         return;
     }
 #endif
+    if ( evmSchedule().eip6780Mode && !transientState->createdContracts.count( myAddress ) ) {
+        m_s.transferBalance( myAddress, _a, m_s.balance( myAddress ) );
+        return;
+    }
     m_s.addBalance( _a, m_s.balance( myAddress ) );
     m_s.setBalance( myAddress, 0 );
     ExtVMFace::suicide( _a );

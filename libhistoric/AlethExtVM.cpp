@@ -128,6 +128,7 @@ CallResult AlethExtVM::call( CallParameters& _p ) {
         m_txnIndex
 #endif
     };
+    e.setTransientState( transientState );
     if ( !e.call( _p, gasPrice, origin ) ) {
         go( depth, e, _p.onOp );
         e.accrueSubState( sub );
@@ -157,6 +158,7 @@ CreateResult AlethExtVM::create( u256 _endowment, u256& io_gas, bytesConstRef _c
         m_txnIndex
 #endif
     };
+    e.setTransientState( transientState );
     bool result = false;
     if ( _op == Instruction::CREATE )
         result = e.createOpcode( myAddress, _endowment, gasPrice, io_gas, _code, origin );
@@ -184,6 +186,10 @@ void AlethExtVM::suicide( [[maybe_unused]] dev::Address _a ) {
         return;
     }
 #endif
+    if ( evmSchedule().eip6780Mode && !transientState->createdContracts.count( myAddress ) ) {
+        m_s.transferBalance( myAddress, _a, m_s.balance( myAddress ) );
+        return;
+    }
     m_s.addBalance( _a, m_s.balance( myAddress ) );
     m_s.setBalance( myAddress, 0 );
     ExtVMFace::suicide( _a );

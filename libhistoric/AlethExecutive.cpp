@@ -157,6 +157,7 @@ bool AlethExecutive::call(
     }
 
     m_savepoint = m_s.savepoint();
+    m_transientStateSavepoint = m_transientState->savepoint();
 
 
     if ( m_chainParams.isPrecompiled( _p.codeAddress, m_envInfo.number() ) &&
@@ -217,6 +218,7 @@ bool AlethExecutive::call(
                 m_txnIndex
 #endif
             );
+            m_ext->transientState = m_transientState;
         }
     }
 
@@ -268,6 +270,7 @@ bool AlethExecutive::executeCreate( Address const& _sender, u256 const& _endowme
         m_s.incNonce( _sender );
 
     m_savepoint = m_s.savepoint();
+    m_transientStateSavepoint = m_transientState->savepoint();
 
     m_isCreation = true;
 
@@ -285,6 +288,7 @@ bool AlethExecutive::executeCreate( Address const& _sender, u256 const& _endowme
         m_ext = {};  // cancel the _init execution if there are any scheduled.
         return !m_ext;
     }
+    m_transientState->createdContracts.insert( m_newAddress );
 
     // Transfer ether before deploying the code. This will also create new
     // account if it does not exist yet.
@@ -298,7 +302,7 @@ bool AlethExecutive::executeCreate( Address const& _sender, u256 const& _endowme
     m_s.clearStorage( m_newAddress );
 
     // Schedule _init execution if not empty.
-    if ( !_init.empty() )
+    if ( !_init.empty() ) {
         m_ext = make_shared< AlethExtVM >(
             m_s, m_envInfo, m_chainParams, m_newAddress, _sender, _origin, _endowment, _gasPrice,
             bytesConstRef(), _init, sha3( _init ), _version, m_depth, true, false
@@ -307,7 +311,8 @@ bool AlethExecutive::executeCreate( Address const& _sender, u256 const& _endowme
             m_txnIndex
 #endif
         );
-    else
+        m_ext->transientState = m_transientState;
+    } else
         // code stays empty, but we set the version
         m_s.setCode( m_newAddress, {}, _version );
 
@@ -485,4 +490,5 @@ void AlethExecutive::revert() {
     // Set result address to the null one.
     m_newAddress = {};
     m_s.rollback( m_savepoint );
+    m_transientState->rollback( m_transientStateSavepoint );
 }

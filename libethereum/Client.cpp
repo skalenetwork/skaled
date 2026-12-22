@@ -325,7 +325,8 @@ void Client::init( WithExisting _forceAction, u256 _networkId ) {
         bc().rescue( m_state );
 
     // Load the fork patch timestamps before the first stored header is decoded below: the header
-    // layout depends on them (London adds baseFeePerGas, Shanghai adds withdrawalsRoot).
+    // layout depends on them (London adds baseFeePerGas, Shanghai adds withdrawalsRoot, Cancun adds
+    // the blob gas fields and parentBeaconBlockRoot).
     SchainPatch::init( chainParams() );
 
     m_gp->update( bc() );

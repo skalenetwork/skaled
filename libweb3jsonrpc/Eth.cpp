@@ -1124,6 +1124,10 @@ std::string Eth::eth_maxPriorityFeePerGas() {
     return "0x0";
 }
 
+std::string Eth::eth_blobBaseFee() {
+    return toJS( client()->pendingInfo().blobBaseFee() );
+}
+
 bool Eth::eth_submitWork( string const& _nonce, string const&, string const& _mixHash ) {
     try {
         return asEthashClient( client() )

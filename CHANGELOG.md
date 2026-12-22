@@ -4,14 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-Shanghai fork support; ML-DSA signature verification precompiled contracts.
+Shanghai and Cancun fork support; ML-DSA signature verification precompiled contracts.
 
 ### Breaking Changes
 
-| Patch Name           | Description                                                                                                                                                                                                 |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| MlDsaPrecompilePatch | Enables the ML-DSA (FIPS 204) signature verification precompiled contracts at `0x1012`-`0x1014`.                                                                                                            |
-| ShanghaiForkPatch    | Enables Shanghai rules: EIP-3651 warm COINBASE, EIP-3855 PUSH0, EIP-3860 initcode metering and a 131072-byte initcode limit (2 × SKALE's 64 KiB code size), and an EIP-4895 `withdrawalsRoot` header field. |
+| Patch Name           | Description                                                                                                                                                                                                                      |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MlDsaPrecompilePatch | Enables the ML-DSA (FIPS 204) signature verification precompiled contracts at `0x1012`-`0x1014`.                                                                                                                                 |
+| ShanghaiForkPatch    | Enables Shanghai rules: EIP-3651 warm COINBASE, EIP-3855 PUSH0, EIP-3860 initcode metering and a 131072-byte initcode limit (2 × SKALE's 64 KiB code size), and an EIP-4895 `withdrawalsRoot` header field.                      |
+| CancunForkPatch      | Enables Cancun rules: EIP-1153 TLOAD/TSTORE, EIP-5656 MCOPY, EIP-6780 SELFDESTRUCT, EIP-4844 BLOBHASH, EIP-7516 BLOBBASEFEE, and the EIP-4844/EIP-4788 header fields `blobGasUsed`, `excessBlobGas` and `parentBeaconBlockRoot`. |
 
 ### Added
 
@@ -26,6 +27,25 @@ Shanghai fork support; ML-DSA signature verification precompiled contracts.
   and the Paris seal (`parisForkPatchTimestamp` active for the block's parent): a block past
   Shanghai whose parent is pre-Paris, such as block 1 of a chain or the block at a shared
   Paris/Shanghai activation, keeps the London header layout and reports no `withdrawalsRoot`.
+- Cancun fork support: EIP-1153 transient storage (TLOAD, TSTORE), EIP-5656 MCOPY, EIP-6780
+  SELFDESTRUCT that deletes only contracts created in the same transaction, EIP-4844 BLOBHASH and
+  EIP-7516 BLOBBASEFEE, the header fields `blobGasUsed`, `excessBlobGas` and
+  `parentBeaconBlockRoot` in block headers and JSON-RPC, and `eth_blobBaseFee`. SKALE has no blob
+  data availability and no beacon chain: blob (type 3) transactions are rejected, so BLOBHASH is
+  always 0, the blob gas fields are always 0 and the blob base fee is 1 wei; `parentBeaconBlockRoot`
+  is always zero and there is no EIP-4788 beacon roots system call. The EIP-4844 point evaluation
+  precompile is not available: its address `0x0A` is SKALE's `readChunk`. EIP-7044, EIP-7045 and
+  EIP-7514 change only the consensus layer. Activated by `cancunForkPatchTimestamp` in the sChain
+  config; FAIR builds do not pre-enable it and keep rejecting TLOAD, TSTORE and MCOPY with
+  `UnsupportedDencunOpcode` until it activates. The header fields follow the `withdrawalsRoot`
+  rules above, so they need `shanghaiForkPatchTimestamp` as well.
+
+### Fixed
+
+- Each CALL and CREATE no longer copies the EIP-2929 access sets to restore them on revert; they
+  are rolled back with a journal. The copies made a frame's cost grow with every address and
+  storage key the transaction had accessed, so one transaction could keep a node busy for minutes.
+  Gas and state results are unchanged.
 
 ## [5.3.1] - 2026-10-12 (beta)
 
