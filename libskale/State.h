@@ -497,6 +497,17 @@ private:
     /// Turns all "touched" empty accounts into non-alive accounts.
     void removeEmptyAccounts();
 
+    /// Deletes the accounts killed by the transaction from the cache, so the next transactions of
+    /// the block do not find them. commit() deletes them from the DB.
+    void deleteKilledAccounts();
+
+    /// Clears the account storage in the cache.
+    /// @returns the storage keys to clear in the DB.
+    std::vector< dev::u256 > clearCachedStorage( dev::Address const& _contract );
+
+    /// @returns the storage value in the DB, 0 if a deleted account's storage is cleared.
+    dev::u256 storageInDB( dev::Address const& _contract, dev::u256 const& _key ) const;
+
     /// @returns the account at the given address or a null pointer if it does not exist.
     /// The pointer is valid until the next access to the state or account.
     dev::eth::Account const* account( dev::Address const& _addr ) const;
@@ -565,6 +576,12 @@ private:
                                                                   ///< purged if it grows too large.
     mutable std::set< dev::Address > m_nonExistingAccountsCache;  ///< Tracks addresses that are
                                                                   ///< known to not exist.
+    /// Accounts killed by the transaction being executed.
+    dev::AddressHash m_killedAccounts;
+    /// Accounts deleted by earlier transactions of the block that commit() has to delete.
+    dev::AddressHash m_deletedAccounts;
+    /// Storage keys of deleted accounts that commit() has to clear.
+    std::unordered_map< dev::Address, std::vector< dev::u256 > > m_clearedStorage;
     dev::u256 m_accountStartNonce;
 
     friend std::ostream& operator<<( std::ostream& _out, State const& _s );

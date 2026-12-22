@@ -46,6 +46,8 @@ SchainPatchEnum getEnumForPatchName( const std::string& _patchName ) {
         return SchainPatchEnum::ClearPartialReceiptsPatch;
     else if ( _patchName == "SingleStateCommitPerBlockPatch" )
         return SchainPatchEnum::SingleStateCommitPerBlockPatch;
+    else if ( _patchName == "SingleCommitSelfDestructPatch" )
+        return SchainPatchEnum::SingleCommitSelfDestructPatch;
     else if ( _patchName == "InvalidTransactionFormatPatch" )
         return SchainPatchEnum::InvalidTransactionFormatPatch;
     else if ( _patchName == "CurrentBlockRandomPatch" )
@@ -110,6 +112,8 @@ std::string getPatchNameForEnum( SchainPatchEnum _enumValue ) {
         return "ClearPartialReceiptsPatch";
     case SchainPatchEnum::SingleStateCommitPerBlockPatch:
         return "SingleStateCommitPerBlockPatch";
+    case SchainPatchEnum::SingleCommitSelfDestructPatch:
+        return "SingleCommitSelfDestructPatch";
     case SchainPatchEnum::InvalidTransactionFormatPatch:
         return "InvalidTransactionFormatPatch";
     case SchainPatchEnum::CurrentBlockRandomPatch:

@@ -211,6 +211,14 @@ DEFINE_SIMPLE_PATCH( Bite2Patch );
  */
 DEFINE_SIMPLE_PATCH( SingleStateCommitPerBlockPatch );
 
+/*
+ * Purpose: with SingleStateCommitPerBlockPatch, an account destroyed by SELFDESTRUCT stops existing
+ * at the end of its transaction. Before, it stayed in the state cache as a dead account until the
+ * block commit, which deleted whatever later transactions of the block put at its address.
+ * debug_trace* block replays follow the same rule. Expects StorageDestructionPatch to be active.
+ */
+DEFINE_SIMPLE_PATCH( SingleCommitSelfDestructPatch );
+
 DEFINE_SIMPLE_PATCH( ContractCreationReadOnlyPatch );
 
 /*
