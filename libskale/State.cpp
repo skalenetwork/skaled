@@ -302,6 +302,9 @@ State::State( const State& _s )
     m_cache = _s.m_cache;
     m_unchangedCacheEntries = _s.m_unchangedCacheEntries;
     m_nonExistingAccountsCache = _s.m_nonExistingAccountsCache;
+    m_killedAccounts = _s.m_killedAccounts;
+    m_deletedAccounts = _s.m_deletedAccounts;
+    m_clearedStorage = _s.m_clearedStorage;
     m_accountStartNonce = _s.m_accountStartNonce;
     m_changeLog = _s.m_changeLog;
     m_initial_funds = _s.m_initial_funds;
@@ -322,6 +325,9 @@ State& State::operator=( const State& _s ) {
     m_cache = _s.m_cache;
     m_unchangedCacheEntries = _s.m_unchangedCacheEntries;
     m_nonExistingAccountsCache = _s.m_nonExistingAccountsCache;
+    m_killedAccounts = _s.m_killedAccounts;
+    m_deletedAccounts = _s.m_deletedAccounts;
+    m_clearedStorage = _s.m_clearedStorage;
     m_accountStartNonce = _s.m_accountStartNonce;
     m_changeLog = _s.m_changeLog;
     m_initial_funds = _s.m_initial_funds;
@@ -541,7 +547,7 @@ eth::Account* State::account( Address const& _address ) {
     if ( it != m_cache.end() )
         return &it->second;
 
-    if ( m_nonExistingAccountsCache.count( _address ) )
+    if ( m_nonExistingAccountsCache.count( _address ) || m_deletedAccounts.count( _address ) )
         return nullptr;
 
     // Populate basic info.
@@ -610,6 +616,15 @@ void State::commit( dev::eth::CommitBehaviour _commitBehaviour, int64_t _histori
 
         boost::unique_lock< boost::shared_mutex > lock( *x_db_ptr );
 
+        // First, as later transactions may have created new accounts at these addresses
+        for ( auto const& address : m_deletedAccounts ) {
+            m_db_ptr->kill( address );
+            m_db_ptr->killAuxiliary( address, Auxiliary::CODE );
+        }
+        for ( auto const& [address, keys] : m_clearedStorage )
+            for ( auto const& key : keys )
+                m_db_ptr->insert( address, key, h256( 0 ) );
+
         for ( auto const& addressAccountPair : m_cache ) {
             const Address& address = addressAccountPair.first;
             const eth::Account& account = addressAccountPair.second;
@@ -661,10 +676,12 @@ void State::commit( dev::eth::CommitBehaviour _commitBehaviour, int64_t _histori
 
 #ifdef HISTORIC_STATE
     m_historicState.commitExternalChanges(
-        m_cache, static_cast< uint64_t >( _historicRootBlockNumber ) );
+        m_cache, static_cast< uint64_t >( _historicRootBlockNumber ), m_deletedAccounts );
 #endif
 
     m_changeLog.clear();
+    m_deletedAccounts.clear();
+    m_clearedStorage.clear();
     // normally we clear caches after commit, since the data goes to the db
     // during commit
     // for testeth GeneralState tests, though, there is no db connected to the
@@ -777,9 +794,26 @@ void State::createAccount( Address const& _address, eth::Account const&& _accoun
 }
 
 void State::kill( Address _addr ) {
-    if ( auto a = account( _addr ) )
+    if ( auto a = account( _addr ) ) {
         a->kill();
+        m_killedAccounts.insert( _addr );
+    }
     // If the account is not in the db, nothing to kill.
+}
+
+void State::deleteKilledAccounts() {
+    for ( auto const& address : m_killedAccounts ) {
+        if ( StorageDestructionPatch::isEnabledInWorkingBlock() )
+            for ( auto const& key : clearCachedStorage( address ) )
+                m_clearedStorage[address].push_back( key );
+        m_cache.erase( address );
+        m_deletedAccounts.insert( address );
+    }
+    m_killedAccounts.clear();
+#ifndef FAIR
+    // Not for later transactions: the State copy after a commit per transaction drops them too
+    resetStorageChanges();
+#endif
 }
 
 
@@ -792,10 +826,12 @@ std::map< h256, std::pair< u256, u256 > > State::storage( const Address& _contra
 std::map< h256, std::pair< u256, u256 > > State::storage_WITHOUT_LOCK(
     const Address& _contract ) const {
     std::map< h256, std::pair< u256, u256 > > storage;
-    for ( auto const& addressValuePair : m_db_ptr->storage( _contract ) ) {
-        u256 const& address = addressValuePair.first;
-        u256 const& value = addressValuePair.second;
-        storage[sha3( address )] = { address, value };
+    if ( !m_clearedStorage.count( _contract ) ) {
+        for ( auto const& addressValuePair : m_db_ptr->storage( _contract ) ) {
+            u256 const& address = addressValuePair.first;
+            u256 const& value = addressValuePair.second;
+            storage[sha3( address )] = { address, value };
+        }
     }
     for ( auto const& addressAccountPair : m_cache ) {
         Address const& accountAddress = addressAccountPair.first;
@@ -830,12 +866,18 @@ u256 State::storage( Address const& _id, u256 const& _key ) const {
             return memoryIterator->second;
 
         // Not in the storage cache - go to the DB.
-        SharedDBGuard lock( *this );
-        u256 value = m_db_ptr->lookup( _id, _key );
+        u256 value = storageInDB( _id, _key );
         acc->setStorageCache( _key, value );
         return value;
     } else
         return 0;
+}
+
+u256 State::storageInDB( Address const& _contract, u256 const& _key ) const {
+    if ( m_clearedStorage.count( _contract ) )
+        return 0;
+    SharedDBGuard lock( *this );
+    return m_db_ptr->lookup( _contract, _key );
 }
 
 void State::setStorage( Address const& _contract, u256 const& _key, u256 const& _value ) {
@@ -888,8 +930,7 @@ u256 State::originalStorageValue( Address const& _contract, u256 const& _key ) c
             return memoryPtr->second;
         }
 
-        SharedDBGuard lock( *this );
-        u256 value = m_db_ptr->lookup( _contract, _key );
+        u256 value = storageInDB( _contract, _key );
         acc->setStorageCache( _key, value );
         return value;
     } else {
@@ -898,16 +939,29 @@ u256 State::originalStorageValue( Address const& _contract, u256 const& _key ) c
 }
 
 void State::clearStorage( Address const& _contract ) {
+    for ( auto const& key : clearCachedStorage( _contract ) ) {
+        /* The corresponding key/value pair needs to be cleared in database
+           Inserting ZERO deletes the key during commit
+           at the end of transaction
+           see OverlayDB::commitStorageValues()
+        */
+        h256 ZERO( 0 );
+        m_db_ptr->insert( _contract, key, ZERO );
+    }
+}
+
+std::vector< u256 > State::clearCachedStorage( Address const& _contract ) {
     // only clear storage if the storage used is not 0
 
     cdebug << "Self-destructing" << _contract;
 
+    std::vector< u256 > keys;
     Account* acc = account( _contract );
 #ifndef FAIR
     dev::s256 accStorageUsed = acc->storageUsed();
 
     if ( accStorageUsed == 0 && storageUsage[_contract] == 0 ) {
-        return;
+        return keys;
     }
 #endif
 
@@ -923,19 +977,14 @@ void State::clearStorage( Address const& _contract ) {
         // we have lots of caches, some of them may be unneeded
         // will analyze this more in future releases
         acc->setStorageCache( key, 0 );
-        /* The corresponding key/value pair needs to be cleared in database
-           Inserting ZERO deletes the key during commit
-           at the end of transaction
-           see OverlayDB::commitStorageValues()
-        */
-        h256 ZERO( 0 );
-        m_db_ptr->insert( _contract, key, ZERO );
+        keys.push_back( key );
     }
 
 #ifndef FAIR
     totalStorageUsed_ -= ( accStorageUsed + storageUsage[_contract] );
     acc->updateStorageUsage( -accStorageUsed );
 #endif
+    return keys;
 }
 
 bytes const& State::code( Address const& _addr ) const {
@@ -1061,6 +1110,9 @@ void State::clearAllCaches() {
     m_cache.clear();
     m_unchangedCacheEntries.clear();
     m_nonExistingAccountsCache.clear();
+    m_killedAccounts.clear();
+    m_deletedAccounts.clear();
+    m_clearedStorage.clear();
 
 #ifdef HISTORIC_STATE
     m_historicState.db().updateStorageUsage( m_historicState.db().storageUsed() );
@@ -1126,6 +1178,8 @@ uint64_t State::getGasUsedForSkippedTransaction( uint64_t _chainId, const dev::h
 std::pair< ExecutionResult, TransactionReceipt > State::execute( EnvInfo const& _envInfo,
     eth::ChainOperationParams const& _chainParams, Transaction const& _t, Permanence _p,
     OnOpFunc const& _onOp, int64_t _transactionIndex ) {
+    m_killedAccounts.clear();
+
     // Create and initialize the executive. This will throw fairly cheaply and quickly if the
     // transaction is bad in any way.
     // HACK 0 here is for gasPrice
@@ -1243,6 +1297,9 @@ std::pair< ExecutionResult, TransactionReceipt > State::execute( EnvInfo const& 
             commit( removeEmptyAccounts ? dev::eth::CommitBehaviour::RemoveEmptyAccounts :
                                           dev::eth::CommitBehaviour::KeepEmptyAccounts,
                 _envInfo.number() );
+        } else if ( SingleCommitSelfDestructPatch::isEnabledWhen(
+                        _envInfo.committedBlockTimestamp() ) ) {
+            deleteKilledAccounts();
         }
 
         break;

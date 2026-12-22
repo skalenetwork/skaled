@@ -209,7 +209,9 @@ public:
 
     uint64_t globalRootBlockNumber() const { return m_state.rootBlockNumber(); }
 
-    void commitExternalChanges( AccountMap const& _cache, uint64_t _rootBlockNumber = UINT64_MAX );
+    /// Deletes _deletedAccounts, then writes the dirty accounts of _cache.
+    void commitExternalChanges( AccountMap const& _cache, uint64_t _rootBlockNumber = UINT64_MAX,
+        AddressHash const& _deletedAccounts = {} );
 
     /// Resets any uncommitted changes to the cache.
     void setRoot( GlobalRoot const& _root, uint64_t _rootBlockNumber );
@@ -246,6 +248,10 @@ public:
 private:
     /// Turns all "touched" empty accounts into non-alive accounts.
     void removeEmptyAccounts();
+
+    /// Deletes the accounts killed by the transaction from the cache, so the next transactions of
+    /// the block do not find them.
+    void deleteKilledAccounts();
 
     /// @returns the account at the given address or a null pointer if it does not exist.
     /// The pointer is valid until the next access to the state or account.
@@ -285,6 +291,10 @@ private:
     mutable std::vector< Address > m_unchangedCacheEntries;
     /// Tracks addresses that are known to not exist.
     mutable std::set< Address > m_nonExistingAccountsCache;
+    /// Accounts killed by the transaction being executed.
+    AddressHash m_killedAccounts;
+    /// Accounts deleted by earlier transactions of the block, still present in the trie.
+    AddressHash m_deletedAccounts;
 
     /// Tracks addresses that were touched and should stay touched in case of rollback
     AddressHash m_unrevertablyTouched;

@@ -14,6 +14,7 @@
 #include <libethereum/Block.h>
 #include <libethereum/BlockChain.h>
 #include <libethereum/ExtVM.h>
+#include <libethereum/SchainPatch.h>
 #include <libethereum/TransactionQueue.h>
 #include <libhistoric/AlethExecutive.h>
 #include <boost/filesystem.hpp>
@@ -50,6 +51,8 @@ HistoricState::HistoricState( HistoricState const& _s )
       m_cache( _s.m_cache ),
       m_unchangedCacheEntries( _s.m_unchangedCacheEntries ),
       m_nonExistingAccountsCache( _s.m_nonExistingAccountsCache ),
+      m_killedAccounts( _s.m_killedAccounts ),
+      m_deletedAccounts( _s.m_deletedAccounts ),
       m_unrevertablyTouched( _s.m_unrevertablyTouched ),
       m_accountStartNonce( _s.m_accountStartNonce ),
       m_totalTimeSpentInStateCommitsPerBlock( _s.m_totalTimeSpentInStateCommitsPerBlock ),
@@ -148,6 +151,8 @@ HistoricState& HistoricState::operator=( HistoricState const& _s ) {
     m_cache = _s.m_cache;
     m_unchangedCacheEntries = _s.m_unchangedCacheEntries;
     m_nonExistingAccountsCache = _s.m_nonExistingAccountsCache;
+    m_killedAccounts = _s.m_killedAccounts;
+    m_deletedAccounts = _s.m_deletedAccounts;
     m_unrevertablyTouched = _s.m_unrevertablyTouched;
     m_accountStartNonce = _s.m_accountStartNonce;
     m_totalTimeSpentInStateCommitsPerBlock = _s.m_totalTimeSpentInStateCommitsPerBlock;
@@ -164,7 +169,7 @@ HistoricAccount* HistoricState::account( Address const& _addr ) {
     if ( it != m_cache.end() )
         return &it->second;
 
-    if ( m_nonExistingAccountsCache.count( _addr ) )
+    if ( m_nonExistingAccountsCache.count( _addr ) || m_deletedAccounts.count( _addr ) )
         return nullptr;
 
     // Populate basic info.
@@ -208,12 +213,14 @@ void HistoricState::clearCacheIfTooLarge() const {
     }
 }
 
-void HistoricState::commitExternalChanges(
-    AccountMap const& _accountMap, uint64_t _rootBlockNumber ) {
+void HistoricState::commitExternalChanges( AccountMap const& _accountMap, uint64_t _rootBlockNumber,
+    AddressHash const& _deletedAccounts ) {
     auto historicStateStart = dev::db::LevelDB::getCurrentTimeMs();
+    for ( auto const& address : _deletedAccounts )
+        m_state.remove( address );
     auto changedAccounts = commitExternalChangesIntoTrieDB( _accountMap, m_state );
     m_state.db()->commit();
-    if ( !changedAccounts.empty() )
+    if ( !changedAccounts.empty() || !_deletedAccounts.empty() )
         m_state.setRootBlockNumber( _rootBlockNumber );
     clearAllCaches();
     auto historicStateFinish = dev::db::LevelDB::getCurrentTimeMs();
@@ -295,6 +302,8 @@ void HistoricState::setRoot( GlobalRoot const& _r, uint64_t _rootBlockNumber ) {
     m_cache.clear();
     m_unchangedCacheEntries.clear();
     m_nonExistingAccountsCache.clear();
+    m_killedAccounts.clear();
+    m_deletedAccounts.clear();
     m_state.setRoot( _r, Verification::Normal, _rootBlockNumber );
 }
 
@@ -428,9 +437,21 @@ void HistoricState::createAccount( Address const& _address, HistoricAccount cons
 }
 
 void HistoricState::kill( Address _addr ) {
-    if ( auto a = account( _addr ) )
+    if ( auto a = account( _addr ) ) {
         a->kill();
+        m_killedAccounts.insert( _addr );
+    }
     // If the account is not in the db, nothing to kill.
+}
+
+void HistoricState::deleteKilledAccounts() {
+    for ( auto const& address : m_killedAccounts ) {
+        // clearCacheIfTooLarge() expects these entries in the cache
+        std::erase( m_unchangedCacheEntries, address );
+        m_cache.erase( address );
+        m_deletedAccounts.insert( address );
+    }
+    m_killedAccounts.clear();
 }
 
 u256 HistoricState::getNonce( Address const& _addr ) const {
@@ -614,6 +635,8 @@ std::pair< ExecutionResult, TransactionReceipt > HistoricState::execute(
     int64_t _transactionIndex
 #endif
 ) {
+    m_killedAccounts.clear();
+
     // Create and initialize the executive. This will throw fairly cheaply and quickly if the
     // transaction is bad in any way.
     AlethExecutive e( *this, _envInfo, _chainParams, 0
@@ -644,6 +667,8 @@ std::pair< ExecutionResult, TransactionReceipt > HistoricState::execute(
         // should never be called since historic state is read only
         assert( false );
     case skale::Permanence::Uncommitted:
+        if ( SingleCommitSelfDestructPatch::isEnabledWhen( _envInfo.committedBlockTimestamp() ) )
+            deleteKilledAccounts();
         break;
     case skale::Permanence::CommittedWithoutState:
         // should never be called historic state is read only
@@ -765,6 +790,8 @@ void HistoricState::clearAllCaches() {
     m_cache.clear();
     m_unchangedCacheEntries.clear();
     m_nonExistingAccountsCache.clear();
+    m_killedAccounts.clear();
+    m_deletedAccounts.clear();
 }
 
 AddressHash HistoricState::commitExternalChangesIntoTrieDB(
