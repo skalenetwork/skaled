@@ -683,7 +683,9 @@ void SkaleHost::createBlock( const ConsensusExtFace::Transactions& _approvedTran
     std::vector< Transaction > outTxns;  // resultant Transaction vector
     bool needsQueueReadyNotification = false;
 #ifdef BITE
-    h256Hash leftOutTxns;  // CTX-flagged entries of the block that were not imported
+    // CTX-flagged entries of the block that are not executed, to remove from the regular
+    // transaction queue. The pending CTX queue is separate and is not affected.
+    h256Hash dropFromRegularTxQueue;
 #endif
 
     size_t n_succeeded;
@@ -729,12 +731,12 @@ void SkaleHost::createBlock( const ConsensusExtFace::Transactions& _approvedTran
 #ifdef BITE
             if ( ProtocolHardeningV1Patch::isEnabledWhen( latestInfo.timestamp() ) ) {
                 auto ctxTxns = selectCTXsToExecute(
-                    _approvedTransactions, _decryptedTransactions, leftOutTxns );
+                    _approvedTransactions, _decryptedTransactions, dropFromRegularTxQueue );
                 std::vector< Transaction > regularTxns;
                 regularTxns.swap( outTxns );
                 _decryptedTransactions = assembleBlockTransactions( outTxns, std::move( ctxTxns ),
                     std::move( regularTxns ), _approvedTransactions.sizeCTX(),
-                    _decryptedTransactions, leftOutTxns );
+                    _decryptedTransactions, dropFromRegularTxQueue );
             } else {
                 auto ctxTxns = legacyProcessCTXTransactions(
                     _approvedTransactions, latestInfo, _decryptedTransactions );
@@ -781,8 +783,8 @@ void SkaleHost::createBlock( const ConsensusExtFace::Transactions& _approvedTran
     // not accepted into the transaction queue, but one received before Bite2Patch can still be
     // there: without this it would stay and be proposed again every time. Pending CTXs are not
     // in that queue and are not affected. Outside m_blockImportMutex, as it notifies.
-    if ( !leftOutTxns.empty() )
-        m_tq.dropMany( leftOutTxns );
+    if ( !dropFromRegularTxQueue.empty() )
+        m_tq.dropMany( dropFromRegularTxQueue );
 #endif
 
 #ifdef FAIR
@@ -1203,7 +1205,7 @@ std::vector< Transaction > SkaleHost::legacyProcessCTXTransactions(
 
 std::vector< Transaction > SkaleHost::selectCTXsToExecute(
     const ConsensusExtFace::Transactions& _approvedTransactions,
-    const DecryptedTransactions& _decryptedTransactions, h256Hash& _leftOutTxns ) {
+    const DecryptedTransactions& _decryptedTransactions, h256Hash& _dropFromRegularTxQueue ) {
     CHECK_EXPRESSION( _decryptedTransactions.ctxTxsMap );
 
     std::vector< Transaction > ctxs;
@@ -1236,12 +1238,13 @@ std::vector< Transaction > SkaleHost::selectCTXsToExecute(
             << matching << " match the pending BITE2 CTXs, " << kept
             << " of them fit the block gas limit; not executing the other "
             << _approvedTransactions.sizeCTX() - kept;
-        // consensus puts every leading CTX-shaped entry into the CTX section, so a transaction
-        // with the CTX selector that sits in the transaction queue can arrive here too
-        // (an invalid entry cannot be in that queue, and is not hashed)
+        // These entries are not executed. Consensus puts every leading CTX-shaped entry into the
+        // CTX section, so one can come from the regular transaction queue and must be removed
+        // from it, or it would be proposed again. An invalid entry is never in that queue, and
+        // is not hashed.
         for ( size_t i = kept; i < ctxs.size(); ++i )
             if ( !ctxs[i].isInvalid() && ctxs[i].isCTX() )
-                _leftOutTxns.insert( ctxs[i].sha3() );
+                _dropFromRegularTxQueue.insert( ctxs[i].sha3() );
         ctxs.erase( ctxs.begin() + kept, ctxs.end() );
         origins.resize( kept );
     }
@@ -1282,7 +1285,7 @@ std::vector< Transaction > SkaleHost::selectCTXsToExecute(
 
 DecryptedTransactions SkaleHost::assembleBlockTransactions( std::vector< Transaction >& _outTxns,
     std::vector< Transaction >&& _ctxs, std::vector< Transaction >&& _regularTxns, size_t _sizeCTX,
-    const DecryptedTransactions& _decryptedTransactions, h256Hash& _leftOutTxns ) {
+    const DecryptedTransactions& _decryptedTransactions, h256Hash& _dropFromRegularTxQueue ) {
     CHECK_EXPRESSION( _ctxs.size() <= _sizeCTX );
 
     // consensus index of each transaction put into the block, in block order
@@ -1303,9 +1306,9 @@ DecryptedTransactions SkaleHost::assembleBlockTransactions( std::vector< Transac
     for ( size_t i = 0; i < _regularTxns.size(); ++i ) {
         if ( _regularTxns[i].isCTX() ) {
             ++leftOutRegular;
-            // an invalid entry cannot be in the transaction queue, and is not hashed
+            // an invalid entry is never in the regular transaction queue, and is not hashed
             if ( !_regularTxns[i].isInvalid() )
-                _leftOutTxns.insert( _regularTxns[i].sha3() );
+                _dropFromRegularTxQueue.insert( _regularTxns[i].sha3() );
             continue;
         }
         _outTxns.push_back( std::move( _regularTxns[i] ) );
