@@ -246,6 +246,21 @@ private:
         const ConsensusExtFace::Transactions& _approvedTransactions,
         [[maybe_unused]] const dev::eth::BlockHeader& latestInfo,
         DecryptedTransactions _decryptedTransactions );
+
+    // ProtocolHardeningV1Patch: the CTXs of the block that match the front of the pending
+    // CTX queue, in order. The other entries of the CTX section are not executed; the hashes
+    // of the valid ones flagged as CTX are added to _leftOutTxns.
+    std::vector< dev::eth::Transaction > processMatchingCTXTransactions(
+        const ConsensusExtFace::Transactions& _approvedTransactions,
+        const DecryptedTransactions& _decryptedTransactions, dev::h256Hash& _leftOutTxns );
+
+    // ProtocolHardeningV1Patch: puts _ctxs and the regular transactions that are not CTXs into
+    // _outTxns, in block order, and returns the decrypted maps keyed by the index in _outTxns.
+    // The hashes of the valid regular transactions left out are added to _leftOutTxns.
+    DecryptedTransactions assembleBlockTransactions( std::vector< dev::eth::Transaction >& _outTxns,
+        std::vector< dev::eth::Transaction >&& _ctxs,
+        std::vector< dev::eth::Transaction >&& _regularTxns, size_t _sizeCTX,
+        const DecryptedTransactions& _decryptedTransactions, dev::h256Hash& _leftOutTxns );
 #endif
 
     list< dev::eth::Transaction > m_broadcastQueue;

@@ -52,6 +52,7 @@ using namespace std;
 #include <libethereum/Client.h>
 #include <libethereum/CommonNet.h>
 #include <libethereum/Executive.h>
+#include <libethereum/patches/BlockTransactionIndexes.h>
 #include <libethereum/patches/DecryptedTxFieldsPatch.h>
 
 #include <libweb3jsonrpc/JsonHelper.h>
@@ -65,6 +66,24 @@ using namespace std;
 
 using namespace dev;
 using namespace dev::eth;
+
+namespace {
+
+// A transaction as it comes in a block from consensus. Does not throw: an entry that cannot be
+// parsed or verified becomes an invalid transaction.
+Transaction transactionFromBlock( const bytes& _data ) {
+    return Transaction( _data, CheckTransaction::Everything, true,
+        EIP1559TransactionsPatch::isEnabledInWorkingBlock(),
+        InvalidTransactionFormatPatch::isEnabledInWorkingBlock(),
+        BerlinForkPatch::isEnabledInWorkingBlock()
+#ifdef BITE
+            ,
+        Bite2Patch::isEnabledInWorkingBlock()
+#endif  // BITE
+    );
+}
+
+}  // namespace
 
 #ifndef CONSENSUS
 #define CONSENSUS 1
@@ -501,7 +520,8 @@ ConsensusExtFace::Transactions SkaleHost::pendingTransactions( size_t _limit, u2
 #ifdef BITE
     auto bite2Transactions = m_tq.pendingBITE2Transactions();
     u256 gasAccByCTXs = 0;
-    // limit CTXs by block gas limit
+    // limit CTXs by block gas limit. processMatchingCTXTransactions applies the same rule to the
+    // CTX section of a block: change both together
     for ( const auto& ctx : *bite2Transactions ) {
         gasAccByCTXs += ctx.gas();
         if ( gasAccByCTXs > blockGasLimit ) {
@@ -662,6 +682,9 @@ void SkaleHost::createBlock( const ConsensusExtFace::Transactions& _approvedTran
 
     std::vector< Transaction > outTxns;  // resultant Transaction vector
     bool needsQueueReadyNotification = false;
+#ifdef BITE
+    h256Hash leftOutTxns;  // CTX-flagged entries of the block that were not imported
+#endif
 
     size_t n_succeeded;
 
@@ -704,9 +727,19 @@ void SkaleHost::createBlock( const ConsensusExtFace::Transactions& _approvedTran
 #endif
             );
 #ifdef BITE
-            auto ctxTxns =
-                processCTXTransactions( _approvedTransactions, latestInfo, _decryptedTransactions );
-            outTxns.insert( outTxns.begin(), ctxTxns.begin(), ctxTxns.end() );
+            if ( ProtocolHardeningV1Patch::isEnabledWhen( latestInfo.timestamp() ) ) {
+                auto ctxTxns = processMatchingCTXTransactions(
+                    _approvedTransactions, _decryptedTransactions, leftOutTxns );
+                std::vector< Transaction > regularTxns;
+                regularTxns.swap( outTxns );
+                _decryptedTransactions = assembleBlockTransactions( outTxns, std::move( ctxTxns ),
+                    std::move( regularTxns ), _approvedTransactions.sizeCTX(),
+                    _decryptedTransactions, leftOutTxns );
+            } else {
+                auto ctxTxns = processCTXTransactions(
+                    _approvedTransactions, latestInfo, _decryptedTransactions );
+                outTxns.insert( outTxns.begin(), ctxTxns.begin(), ctxTxns.end() );
+            }
 #endif
         }
 
@@ -742,6 +775,15 @@ void SkaleHost::createBlock( const ConsensusExtFace::Transactions& _approvedTran
 
     if ( needsQueueReadyNotification )
         m_tq.notifyReady();
+
+#ifdef BITE
+    // the block does not consume them, and no later block will. A transaction flagged as CTX is
+    // not accepted into the transaction queue, but one received before Bite2Patch can still be
+    // there: without this it would stay and be proposed again every time. Pending CTXs are not
+    // in that queue and are not affected. Outside m_blockImportMutex, as it notifies.
+    if ( !leftOutTxns.empty() )
+        m_tq.dropMany( leftOutTxns );
+#endif
 
 #ifdef FAIR
     syncNodeGroups();
@@ -1077,15 +1119,7 @@ std::vector< Transaction > SkaleHost::processRegularTransactions(
         h256 sha = sha3( data );
         BOOST_LOG( m_loggerTrace ) << "Arrived txn: " << sha;
 
-        Transaction t( data, CheckTransaction::Everything, true,
-            EIP1559TransactionsPatch::isEnabledInWorkingBlock(),
-            InvalidTransactionFormatPatch::isEnabledInWorkingBlock(),
-            BerlinForkPatch::isEnabledInWorkingBlock()
-#ifdef BITE
-                ,
-            Bite2Patch::isEnabledInWorkingBlock()
-#endif  // BITE
-        );
+        Transaction t = transactionFromBlock( data );
 #ifdef BITE
         auto txFields = decryptedFields->find( i );
         if ( txFields != decryptedFields->end() && txFields->second.has_value() ) {
@@ -1130,10 +1164,7 @@ std::vector< Transaction > SkaleHost::processCTXTransactions(
         h256 sha = sha3( data );
         BOOST_LOG( m_loggerTrace ) << "Arrived CTX: " << sha;
 
-        Transaction t( data, CheckTransaction::Everything, true,
-            EIP1559TransactionsPatch::isEnabledInWorkingBlock(),
-            InvalidTransactionFormatPatch::isEnabledInWorkingBlock(),
-            BerlinForkPatch::isEnabledInWorkingBlock(), Bite2Patch::isEnabledInWorkingBlock() );
+        Transaction t = transactionFromBlock( data );
 
         if ( ctxIterator != _decryptedTransactions.ctxTxsMap->end() && ctxIterator->first == i ) {
             std::optional< DecryptedCTXArgs > decryptedArgs = ctxIterator->second;
@@ -1168,6 +1199,127 @@ std::vector< Transaction > SkaleHost::processCTXTransactions(
         outTxns[i].setCTXOrigin( ( *ctxOrigins )[i] );
 
     return outTxns;
+}
+
+std::vector< Transaction > SkaleHost::processMatchingCTXTransactions(
+    const ConsensusExtFace::Transactions& _approvedTransactions,
+    const DecryptedTransactions& _decryptedTransactions, h256Hash& _leftOutTxns ) {
+    CHECK_EXPRESSION( _decryptedTransactions.ctxTxsMap );
+
+    std::vector< Transaction > ctxs;
+    ctxs.reserve( _approvedTransactions.sizeCTX() );
+    for ( size_t i = 0; i < _approvedTransactions.sizeCTX(); ++i ) {
+        const bytes& data = _approvedTransactions.at( i );
+        BOOST_LOG( m_loggerTrace ) << "Arrived CTX: " << sha3( data );
+        ctxs.push_back( transactionFromBlock( data ) );
+    }
+
+    // CTXs are executed in the order of the pending queue, starting from its front
+    std::vector< dev::h256 > origins = m_tq.getMatchingBITE2CTXPrefixOrigins( ctxs );
+    const size_t matching = origins.size();
+
+    // and only as many as fit the block gas limit together, the same rule a proposer follows
+    // in pendingTransactions. A CTX beyond it would be rejected by the block and lost.
+    const bigint blockGasLimit = m_client.chainParams().getGasLimit();
+    bigint gasOfKept = 0;
+    size_t kept = 0;
+    while ( kept < matching ) {
+        gasOfKept += ctxs[kept].gas();
+        if ( gasOfKept > blockGasLimit )
+            break;
+        ++kept;
+    }
+
+    if ( kept < _approvedTransactions.sizeCTX() ) {
+        BOOST_LOG( m_loggerWarning )
+            << "Block CTX section has " << _approvedTransactions.sizeCTX() << " entries, "
+            << matching << " match the pending BITE2 CTXs, " << kept
+            << " of them fit the block gas limit; not executing the other "
+            << _approvedTransactions.sizeCTX() - kept;
+        // consensus puts every leading CTX-shaped entry into the CTX section, so a transaction
+        // with the CTX selector that sits in the transaction queue can arrive here too
+        // (an invalid entry cannot be in that queue, and is not hashed)
+        for ( size_t i = kept; i < ctxs.size(); ++i )
+            if ( !ctxs[i].isInvalid() && ctxs[i].isCTX() )
+                _leftOutTxns.insert( ctxs[i].sha3() );
+        ctxs.erase( ctxs.begin() + kept, ctxs.end() );
+        origins.resize( kept );
+    }
+
+    for ( size_t i = 0; i < ctxs.size(); ++i ) {
+        auto decryptedArgs = _decryptedTransactions.ctxTxsMap->find( i );
+        if ( decryptedArgs == _decryptedTransactions.ctxTxsMap->end() ) {
+            BOOST_LOG( m_loggerError )
+                << "No decryption result for CTX " << ctxs[i].sha3() << " with index " << i
+                << ". Exiting with code 200, repair will be needed.";
+            // no further block is processed, as for the other exits of createBlock
+            m_ignoreNewBlocks = true;
+            m_consensus->exitGracefully();
+            ExitHandler::exitHandler( -1, ExitHandler::ec_state_root_mismatch );
+            BOOST_THROW_EXCEPTION( std::runtime_error( "No decryption result for CTX" ) );
+        }
+
+        if ( decryptedArgs->second.has_value() ) {
+            // attach to a copy so that a CTX whose arguments cannot be attached stays unchanged
+            Transaction decrypted = ctxs[i];
+            try {
+                decrypted.setDecryptedArgsCTX( decryptedArgs->second.value() );
+                ctxs[i] = std::move( decrypted );
+            } catch ( const std::exception& ex ) {
+                BOOST_LOG( m_loggerWarning ) << "Could not attach decrypted arguments to CTX "
+                                             << ctxs[i].sha3() << ": " << ex.what();
+            }
+        } else {
+            BOOST_LOG( m_loggerTrace )
+                << "Couldn't decrypt CTX: " << ctxs[i].sha3() << " with index: " << i;
+        }
+
+        ctxs[i].setCTXOrigin( origins[i] );
+    }
+
+    return ctxs;
+}
+
+DecryptedTransactions SkaleHost::assembleBlockTransactions( std::vector< Transaction >& _outTxns,
+    std::vector< Transaction >&& _ctxs, std::vector< Transaction >&& _regularTxns, size_t _sizeCTX,
+    const DecryptedTransactions& _decryptedTransactions, h256Hash& _leftOutTxns ) {
+    CHECK_EXPRESSION( _ctxs.size() <= _sizeCTX );
+
+    // consensus index of each transaction put into the block, in block order
+    std::vector< size_t > consensusIndexes;
+    consensusIndexes.reserve( _ctxs.size() + _regularTxns.size() );
+
+    _outTxns.clear();
+    _outTxns.reserve( _ctxs.size() + _regularTxns.size() );
+
+    // the kept CTXs are the first entries of the CTX section
+    for ( size_t i = 0; i < _ctxs.size(); ++i ) {
+        _outTxns.push_back( std::move( _ctxs[i] ) );
+        consensusIndexes.push_back( i );
+    }
+
+    // a CTX is only executed from the CTX section
+    size_t leftOutRegular = 0;
+    for ( size_t i = 0; i < _regularTxns.size(); ++i ) {
+        if ( _regularTxns[i].isCTX() ) {
+            ++leftOutRegular;
+            // an invalid entry cannot be in the transaction queue, and is not hashed
+            if ( !_regularTxns[i].isInvalid() )
+                _leftOutTxns.insert( _regularTxns[i].sha3() );
+            continue;
+        }
+        _outTxns.push_back( std::move( _regularTxns[i] ) );
+        consensusIndexes.push_back( _sizeCTX + i );
+    }
+    if ( leftOutRegular > 0 )
+        BOOST_LOG( m_loggerWarning )
+            << "Not executing " << leftOutRegular << " CTXs found among regular transactions";
+
+    if ( consensusIndexes.size() == _sizeCTX + _regularTxns.size() )
+        return _decryptedTransactions;  // every transaction kept: block index = consensus index
+
+    return dev::eth::patches::rekeyDecryptedTransactions(
+        _decryptedTransactions, consensusIndexes );
 }
 #endif
 
