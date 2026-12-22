@@ -250,7 +250,7 @@ private:
     // ProtocolHardeningV1Patch: the CTXs of the block that match the front of the pending
     // CTX queue, in order. The other entries of the CTX section are not executed; the hashes
     // of the valid ones flagged as CTX are added to _leftOutTxns.
-    std::vector< dev::eth::Transaction > processMatchingCTXTransactions(
+    std::vector< dev::eth::Transaction > selectCTXsToExecute(
         const ConsensusExtFace::Transactions& _approvedTransactions,
         const DecryptedTransactions& _decryptedTransactions, dev::h256Hash& _leftOutTxns );
 

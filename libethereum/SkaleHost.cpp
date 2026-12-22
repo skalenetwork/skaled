@@ -520,7 +520,7 @@ ConsensusExtFace::Transactions SkaleHost::pendingTransactions( size_t _limit, u2
 #ifdef BITE
     auto bite2Transactions = m_tq.pendingBITE2Transactions();
     u256 gasAccByCTXs = 0;
-    // limit CTXs by block gas limit. processMatchingCTXTransactions applies the same rule to the
+    // limit CTXs by block gas limit. selectCTXsToExecute applies the same rule to the
     // CTX section of a block: change both together
     for ( const auto& ctx : *bite2Transactions ) {
         gasAccByCTXs += ctx.gas();
@@ -728,7 +728,7 @@ void SkaleHost::createBlock( const ConsensusExtFace::Transactions& _approvedTran
             );
 #ifdef BITE
             if ( ProtocolHardeningV1Patch::isEnabledWhen( latestInfo.timestamp() ) ) {
-                auto ctxTxns = processMatchingCTXTransactions(
+                auto ctxTxns = selectCTXsToExecute(
                     _approvedTransactions, _decryptedTransactions, leftOutTxns );
                 std::vector< Transaction > regularTxns;
                 regularTxns.swap( outTxns );
@@ -1201,7 +1201,7 @@ std::vector< Transaction > SkaleHost::processCTXTransactions(
     return outTxns;
 }
 
-std::vector< Transaction > SkaleHost::processMatchingCTXTransactions(
+std::vector< Transaction > SkaleHost::selectCTXsToExecute(
     const ConsensusExtFace::Transactions& _approvedTransactions,
     const DecryptedTransactions& _decryptedTransactions, h256Hash& _leftOutTxns ) {
     CHECK_EXPRESSION( _decryptedTransactions.ctxTxsMap );
