@@ -29,16 +29,9 @@
 #include <libethcore/Common.h>
 #include <libethereum/LogFilter.h>
 
+#include <boost/json.hpp>
+
 #include <optional>
-#include <stdexcept>
-#ifndef RAPIDJSON_ASSERT
-#define RAPIDJSON_ASSERT( x )                                       \
-    if ( !( x ) ) {                                                 \
-        throw std::out_of_range( #x " failed with provided JSON" ); \
-    }
-#endif
-#define RAPIDJSON_ASSERT_THROWS
-#include <rapidjson/document.h>
 
 namespace dev {
 
@@ -78,21 +71,19 @@ Json::Value toJson( LogEntry const& _e );
 Json::Value toJson( std::unordered_map< h256, LocalisedLogEntries > const& _entriesByBlock );
 Json::Value toJsonByBlock( LocalisedLogEntries const& _entries );
 
-rapidjson::Document toRapidJson(
-    LogEntry const& _e, rapidjson::Document::AllocatorType& allocator );
-rapidjson::Document toRapidJson(
-    LocalisedLogEntry const& _entry, rapidjson::Document::AllocatorType& allocator );
-rapidjson::Document toRapidJson(
-    LocalisedTransactionReceipt const& _t, rapidjson::Document::AllocatorType& allocator );
+boost::json::object toBoostJson( LogEntry const& _e, boost::json::storage_ptr const& _storage );
+boost::json::value toBoostJson(
+    LocalisedLogEntry const& _e, boost::json::storage_ptr const& _storage );
+boost::json::object toBoostJson(
+    LocalisedTransactionReceipt const& _t, boost::json::storage_ptr const& _storage );
 
-bool validateEIP1898Json( const rapidjson::Value& jo );
-std::string getBlockFromEIP1898Json( const rapidjson::Value& jo );
+bool validateEIP1898Json( boost::json::value const& _json );
+std::string getBlockFromEIP1898Json( boost::json::value const& _json );
 
 TransactionSkeleton toTransactionSkeleton( Json::Value const& _json );
-TransactionSkeleton rapidJsonToTransactionSkeleton( rapidjson::Value const& _json );
-LogFilter rapidJsonToLogFilter( rapidjson::Value const& _json );
+TransactionSkeleton boostJsonToTransactionSkeleton( boost::json::value const& _json );
+LogFilter boostJsonToLogFilter( boost::json::value const& _json );
 LogFilter toLogFilter( Json::Value const& _json );
-Json::Value rapidDocumentToJson( const rapidjson::Document& doc, const char* errorContext );
 // LogFilter toLogFilter( Json::Value const& _json,
 //    Interface const& _client );  // commented to avoid warning. Uncomment once in use @ PoC-7.
 
@@ -116,15 +107,12 @@ Json::Value toJson( LinearContainer const& _es ) {
 }
 
 template < class T >
-rapidjson::Document toRapidJson(
-    std::vector< T > const& _es, rapidjson::Document::AllocatorType& allocator ) {
-    rapidjson::Document res;
-    res.SetArray();
-
-    for ( const auto& e : _es ) {
-        res.PushBack( toRapidJson( e, allocator ), allocator );
-    }
-
+boost::json::array toBoostJson(
+    std::vector< T > const& _es, boost::json::storage_ptr const& _storage ) {
+    boost::json::array res( _storage );
+    res.reserve( _es.size() );
+    for ( auto const& e : _es )
+        res.emplace_back( toBoostJson( e, _storage ) );
     return res;
 }
 

@@ -49,7 +49,8 @@ set(sources
     SkaleStatsFace.h
     SkaleStatsSite.h
 
-    rapidjson_handlers.cpp
+    fast_rpc_handlers.cpp
+    fast_rpc_handlers.h
 )
 
 if(WIN32)

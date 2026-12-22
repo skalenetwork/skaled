@@ -15,12 +15,9 @@
 
 #include <skutils/console_colors.h>
 #include <skutils/json_limits.h>
+#include <skutils/json_rpc.h>
 #include <skutils/multithreading.h>
 #include <skutils/rest_call.h>
-
-#include <rapidjson/document.h>
-#include <rapidjson/stringbuffer.h>
-#include <rapidjson/writer.h>
 
 #define PG_LOG( __EXPRESSION__ )  \
     if ( pg_logging_get() ) {     \
@@ -173,42 +170,22 @@ void request_site::onEOM() noexcept {
     PG_LOG( m_strLogPrefix + __FUNCTION__ + " body size: " + to_string( m_strBody.size() ) );
     PG_LOG( m_strLogPrefix + __FUNCTION__ + " body content: " + m_strBody );
 
-    // must be checked before any parsing: the JSON documents built below are copied and
-    // serialized recursively
-    if ( skutils::json_limits::nesting_depth_exceeds( m_strBody ) ) {
-        rejectRequest( 400, "Bad Request",
-            "JSON is nested deeper than " +
-                to_string( skutils::json_limits::MAX_NESTING_DEPTH ) + " levels" );
-        return;
-    }
-
-    try {
-        nlohmann::json request = nlohmann::json::parse( m_strBody );
-        string method = "";
-        if ( request.count( "method" ) > 0 && request["method"].is_string() ) {
-            method = request["method"].get< string >();
-        }
-        if ( method == "eth_getLogs" || method == "eth_getFilterLogs" ) {
-            onEOMEthGetLogs();
-        } else {
-            onEOMDefault();
-        }
-    } catch ( ... ) {
-        PG_LOG( m_strLogPrefix + "unknown routing error" );
-        onEOMDefault();
-    }
-}
-
-void request_site::onEOMDefault() noexcept {
-    nlohmann::json id = "0xBADF00D", request;
+    // small requests are parsed without touching the heap
+    unsigned char parseBuffer[4096];
+    boost::json::monotonic_resource resource( parseBuffer, sizeof( parseBuffer ) );
+    boost::json::value request( &resource );
     skutils::result_of_http_request rslt;
-    rslt.isBinary_ = false;
-
     try {
-        request = nlohmann::json::parse( m_strBody );
-        PG_LOG( m_strLogPrefix + "body JSON " + request.dump() );
-        if ( request.count( "id" ) > 0 )
-            id = request["id"];
+        boost::system::error_code ec;
+        request = json_rpc::parse( m_strBody, ec, &resource );
+        if ( ec == boost::json::error::too_deep ) {
+            rejectRequest( 400, "Bad Request",
+                "JSON is nested deeper than " +
+                    to_string( skutils::json_limits::MAX_NESTING_DEPTH ) + " levels" );
+            return;
+        }
+        if ( ec )
+            throw std::runtime_error( "JSON parse error: " + ec.message() );
 
         rslt = m_SSRQ->onRequest( request, m_origin, m_ipVer, m_dstAddress_, m_dstPort );
 
@@ -217,87 +194,22 @@ void request_site::onEOMDefault() noexcept {
                     cc::binary_table( ( const void* ) ( void* ) rslt.vecBytes_.data(),
                         size_t( rslt.vecBytes_.size() ) ) );
         } else {
-            PG_LOG( m_strLogPrefix + "answer JSON " + rslt.joOut_.dump() );
+            PG_LOG( m_strLogPrefix + "answer JSON " + rslt.strOut_ );
         }
     } catch ( const std::exception& ex ) {
         PG_LOG( m_strLogPrefix + "problem with body " + m_strBody + ", error info: " + ex.what() );
         rslt.isBinary_ = false;
-        rslt.joOut_ = server_side_request_handler::json_from_error_text( ex.what(), id );
-        PG_LOG( m_strLogPrefix + "got error answer JSON " + rslt.joOut_.dump() );
+        rslt.strOut_ = server_side_request_handler::answer_from_error_text( ex.what(), request );
+        PG_LOG( m_strLogPrefix + "got error answer JSON " + rslt.strOut_ );
     } catch ( ... ) {
         PG_LOG( m_strLogPrefix + "problem with body " + m_strBody +
                 ", error info: " + "unknown exception in HTTP handler" );
         rslt.isBinary_ = false;
-        rslt.joOut_ = server_side_request_handler::json_from_error_text(
-            "unknown exception in HTTP handler", id );
-        PG_LOG( m_strLogPrefix + "got error answer JSON " + rslt.joOut_.dump() );
+        rslt.strOut_ = server_side_request_handler::answer_from_error_text(
+            "unknown exception in HTTP handler", request );
+        PG_LOG( m_strLogPrefix + "got error answer JSON " + rslt.strOut_ );
     }
-    std::string jsonString = rslt.isBinary_ ? "" : rslt.joOut_.dump();
-    sendHttpResponse( rslt.isBinary_, rslt.vecBytes_, jsonString );
-}
-
-void request_site::onEOMEthGetLogs() noexcept {
-    rapidjson::Document request;
-    skutils::result_of_http_request_rapid result;
-    result.isBinary_ = false;
-    const int invalidInputCode = -32000;
-    const string errId( "0xBADF00D" );
-
-    try {
-        request.Parse( m_strBody.c_str() );
-        PG_LOG( m_strLogPrefix + "body JSON parsed with rapidjson for eth_getLogs" );
-
-        if ( request.HasParseError() ) {
-            throw std::runtime_error( "rapidjson parse error" );
-        }
-
-        result =
-            m_SSRQ->onRequestEthGetLogs( request, m_origin, m_ipVer, m_dstAddress_, m_dstPort );
-    } catch ( const std::exception& ex ) {
-        PG_LOG( m_strLogPrefix + "problem with body " + m_strBody + ", error info: " + ex.what() );
-        result = createRapidJsonError( invalidInputCode, errId, ex.what() );
-    } catch ( ... ) {
-        PG_LOG( m_strLogPrefix + "problem with body " + m_strBody +
-                ", error info: unknown exception in HTTP handler" );
-        result =
-            createRapidJsonError( invalidInputCode, errId, "unknown exception in HTTP handler" );
-    }
-
-    sendRapidJsonResponse( result );
-}
-
-skutils::result_of_http_request_rapid request_site::createRapidJsonError(
-    int code, const std::string& id, const std::string& message ) noexcept {
-    skutils::result_of_http_request_rapid result;
-    result.isBinary_ = false;
-    result.out_.SetObject();
-    auto& a = result.out_.GetAllocator();
-
-    result.out_.AddMember( "jsonrpc", "2.0", a );
-
-    rapidjson::Value vId;
-    vId.SetString( id.c_str(), static_cast< rapidjson::SizeType >( id.size() ), a );
-    result.out_.AddMember( "id", vId, a );
-
-    rapidjson::Value err( rapidjson::kObjectType );
-    err.AddMember( "code", code, a );
-
-    rapidjson::Value vMsg;
-    vMsg.SetString( message.c_str(), static_cast< rapidjson::SizeType >( message.size() ), a );
-    err.AddMember( "message", vMsg, a );
-
-    result.out_.AddMember( "error", err, a );
-    return result;
-}
-
-void request_site::sendRapidJsonResponse(
-    const skutils::result_of_http_request_rapid& rapidRslt ) noexcept {
-    std::string jsonString;
-    rapidjson::StringBuffer buffer;
-    rapidjson::Writer< rapidjson::StringBuffer > writer( buffer );
-    rapidRslt.out_.Accept( writer );
-    jsonString = buffer.GetString();
-    sendHttpResponse( rapidRslt.isBinary_, rapidRslt.vecBytes_, jsonString );
+    sendHttpResponse( rslt.isBinary_, rslt.vecBytes_, rslt.strOut_ );
 }
 
 void request_site::onUpgrade( proxygen::UpgradeProtocol ) noexcept {
@@ -322,14 +234,7 @@ void request_site::rejectRequest(
     PG_LOG( m_strLogPrefix + "rejecting request: " + message );
     std::string strAnswer;
     try {
-        nlohmann::json joError = nlohmann::json::object();
-        joError["code"] = -32600;
-        joError["message"] = message;
-        nlohmann::json joAnswer = nlohmann::json::object();
-        joAnswer["jsonrpc"] = "2.0";
-        joAnswer["id"] = nullptr;
-        joAnswer["error"] = joError;
-        strAnswer = joAnswer.dump();
+        strAnswer = json_rpc::error_answer( nullptr, -32600, message );
     } catch ( ... ) {
         strAnswer =
             "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"invalid "
@@ -380,31 +285,21 @@ server_side_request_handler::server_side_request_handler() {}
 
 server_side_request_handler::~server_side_request_handler() {}
 
-nlohmann::json server_side_request_handler::json_from_error_text(
-    const char* _errorDescription, const nlohmann::json& _joID ) {
+string server_side_request_handler::answer_from_error_text(
+    const char* _errorDescription, const boost::json::value& _request ) {
     if ( _errorDescription == nullptr || ( *_errorDescription ) == '\0' )
         _errorDescription = "unknown error";
-    nlohmann::json jo = nlohmann::json::object();
-    jo["error"] = skutils::tools::safe_ascii( _errorDescription );
-    jo["id"] = _joID;
-    return jo;
-}
-
-string server_side_request_handler::answer_from_error_text(
-    const char* _errorDescription, const nlohmann::json& _joID ) {
-    nlohmann::json jo = json_from_error_text( _errorDescription, _joID );
-    string s = jo.dump();
-    return s;
+    const boost::json::value* id = json_rpc::id_of( _request );
+    boost::json::object answer;
+    answer["error"] = skutils::tools::safe_ascii( _errorDescription );
+    answer["id"] = id ? *id : boost::json::value( "0xBADF00D" );
+    return boost::json::serialize( answer );
 }
 
 
-server::server( pg_on_request_handler_t _h, pg_on_request_eth_getLogs_handler_t _h_getLogs,
-    const pg_accumulate_entries& _entries, int32_t _threads, int32_t _threadsLimit )
-    : m_h( _h ),
-      m_h_getLogs( _h_getLogs ),
-      m_entries( _entries ),
-      m_threads( _threads ),
-      m_threads_limit( _threadsLimit ) {
+server::server( pg_on_request_handler_t _h, const pg_accumulate_entries& _entries,
+    int32_t _threads, int32_t _threadsLimit )
+    : m_h( _h ), m_entries( _entries ), m_threads( _threads ), m_threads_limit( _threadsLimit ) {
     m_logPrefix = "PG/server ";
     PG_LOG( m_logPrefix + "constructor" );
 }
@@ -498,19 +393,11 @@ void server::stop() {
     }
 }
 
-skutils::result_of_http_request server::onRequest( const nlohmann::json& _joIn,
+skutils::result_of_http_request server::onRequest( const boost::json::value& _joIn,
     const string& _origin, int _ipVer, const string& _dstAddress, int _dstPort ) {
-    skutils::result_of_http_request rslt = m_h( _joIn, _origin, _ipVer, _dstAddress, _dstPort );
-    return rslt;
+    return m_h( _joIn, _origin, _ipVer, _dstAddress, _dstPort );
 }
 
-skutils::result_of_http_request_rapid server::onRequestEthGetLogs(
-    const rapidjson::Document& _request, const string& _origin, int _ipVer,
-    const string& _dstAddress, int _dstPort ) {
-    skutils::result_of_http_request_rapid rslt =
-        m_h_getLogs( _request, _origin, _ipVer, _dstAddress, _dstPort );
-    return rslt;
-}
 bool g_pbLogging = false;
 
 bool pg_logging_get() {
@@ -532,18 +419,16 @@ void pg_max_body_size_set( size_t _maxBodySize ) {
 }
 
 wrapped_proxygen_server_handle pg_start( pg_on_request_handler_t _h,
-    pg_on_request_eth_getLogs_handler_t _h_getLogs, const pg_accumulate_entry& _pge,
-    int32_t _threads, int32_t _threadsLimit ) {
+    const pg_accumulate_entry& _pge, int32_t _threads, int32_t _threadsLimit ) {
     pg_accumulate_entries entries;
     entries.push_back( _pge );
-    return pg_start( _h, _h_getLogs, entries, _threads, _threadsLimit );
+    return pg_start( _h, entries, _threads, _threadsLimit );
 }
 
 wrapped_proxygen_server_handle pg_start( pg_on_request_handler_t _h,
-    pg_on_request_eth_getLogs_handler_t _h_getLogs, const pg_accumulate_entries& _entries,
-    int32_t _threads, int32_t _threadsLimit ) {
+    const pg_accumulate_entries& _entries, int32_t _threads, int32_t _threadsLimit ) {
     skutils::http_pg::server* ptrServer =
-        new skutils::http_pg::server( _h, _h_getLogs, _entries, _threads, _threadsLimit );
+        new skutils::http_pg::server( _h, _entries, _threads, _threadsLimit );
     ptrServer->start();
     return wrapped_proxygen_server_handle( ptrServer );
 }
@@ -572,10 +457,10 @@ void pg_accumulate_add( const pg_accumulate_entry& pge ) {
     g_accumulatedEntries.push_back( pge );
 }
 
-wrapped_proxygen_server_handle pg_accumulate_start( pg_on_request_handler_t h,
-    pg_on_request_eth_getLogs_handler_t h_getLogs, int32_t threads, int32_t threads_limit ) {
+wrapped_proxygen_server_handle pg_accumulate_start(
+    pg_on_request_handler_t h, int32_t threads, int32_t threads_limit ) {
     skutils::http_pg::server* ptrServer =
-        new skutils::http_pg::server( h, h_getLogs, g_accumulatedEntries, threads, threads_limit );
+        new skutils::http_pg::server( h, g_accumulatedEntries, threads, threads_limit );
     ptrServer->start();
     return wrapped_proxygen_server_handle( ptrServer );
 }

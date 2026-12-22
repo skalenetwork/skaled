@@ -18,6 +18,7 @@ add_library( skutils STATIC
     ./src/http.cpp                  ./include/skutils/http.h
     ./src/http_pg.cpp               ./include/skutils/http_pg.h
                                     ./include/skutils/json_limits.h
+    ./src/json_rpc.cpp              ./include/skutils/json_rpc.h
     ./src/mail.cpp                  ./include/skutils/mail.h
                                     ./include/skutils/multifunction.h
     ./src/multithreading.cpp        ./include/skutils/multithreading.h

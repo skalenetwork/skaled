@@ -24,8 +24,6 @@
 
 #include "JsonHelper.h"
 
-#include <rapidjson/prettywriter.h>
-
 #include <jsonrpccpp/common/exception.h>
 #include <libethcore/CommonJS.h>
 #include <libethcore/SealEngine.h>
@@ -239,110 +237,80 @@ Json::Value toJson( dev::eth::LocalisedTransactionReceipt const& _t ) {
     return res;
 }
 
-#define ADD_FIELD_TO_RAPIDJSON( res, field, value, allocator )  \
-    {                                                           \
-        rapidjson::Value vv;                                    \
-        vv.SetString( value.c_str(), value.size(), allocator ); \
-        res.AddMember( field, vv, allocator );                  \
-    }
-
-rapidjson::Document toRapidJson(
-    dev::eth::LogEntry const& _e, rapidjson::Document::AllocatorType& allocator ) {
-    rapidjson::Document res;
-    res.SetObject();
-
-    ADD_FIELD_TO_RAPIDJSON( res, "data", toJS( _e.data ), allocator );
-    ADD_FIELD_TO_RAPIDJSON( res, "address", toJS( _e.address ), allocator );
-    rapidjson::Document jsonArray;
-    jsonArray.SetArray();
-    for ( auto const& t : _e.topics ) {
-        rapidjson::Document d;
-        rapidjson::Value v;
-        std::string topic = toJS( t );
-        v.SetString( topic.c_str(), topic.size(), allocator );
-        d.CopyFrom( v, allocator );
-        jsonArray.PushBack( d, allocator );
-    }
-    res.AddMember( "topics", jsonArray, allocator );
+boost::json::object toBoostJson(
+    dev::eth::LogEntry const& _e, boost::json::storage_ptr const& _storage ) {
+    boost::json::object res( _storage );
+    res["data"] = toJS( _e.data );
+    res["address"] = toJS( _e.address );
+    boost::json::array& topics = res["topics"].emplace_array();
+    topics.reserve( _e.topics.size() );
+    for ( auto const& t : _e.topics )
+        topics.emplace_back( toJS( t ) );
     return res;
 }
 
-rapidjson::Document toRapidJson(
-    dev::eth::LocalisedLogEntry const& _e, rapidjson::Document::AllocatorType& allocator ) {
-    rapidjson::Document res;
-    res.SetObject();
+boost::json::value toBoostJson(
+    dev::eth::LocalisedLogEntry const& _e, boost::json::storage_ptr const& _storage ) {
+    if ( _e.isSpecial )
+        return boost::json::value( toJS( _e.special ), _storage );
 
-    if ( _e.isSpecial ) {
-        //        res = toJS( _e.special );
-        rapidjson::Value v;
-        std::string topic = toJS( _e.special );
-        v.SetString( topic.c_str(), topic.size(), allocator );
-        res.CopyFrom( v, allocator );
+    boost::json::object res =
+        toBoostJson( static_cast< dev::eth::LogEntry const& >( _e ), _storage );
+    res["polarity"] = _e.polarity == BlockPolarity::Live;
+    if ( _e.mined ) {
+        res["type"] = "mined";
+        res["blockNumber"] = toJS( _e.blockNumber );
+        res["blockHash"] = toJS( _e.blockHash );
+        res["logIndex"] = toJS( _e.logIndex );
+        res["transactionHash"] = toJS( _e.transactionHash );
+        res["transactionIndex"] = toJS( _e.transactionIndex );
     } else {
-        res = toRapidJson( static_cast< dev::eth::LogEntry const& >( _e ), allocator );
-        res.AddMember( "polarity", _e.polarity == BlockPolarity::Live ? true : false, allocator );
-        if ( _e.mined ) {
-            res.AddMember( "type", "mined", allocator );
-            ADD_FIELD_TO_RAPIDJSON( res, "blockNumber", toJS( _e.blockNumber ), allocator );
-            ADD_FIELD_TO_RAPIDJSON( res, "blockHash", toJS( _e.blockHash ), allocator );
-            ADD_FIELD_TO_RAPIDJSON( res, "logIndex", toJS( _e.logIndex ), allocator );
-            ADD_FIELD_TO_RAPIDJSON( res, "transactionHash", toJS( _e.transactionHash ), allocator );
-            ADD_FIELD_TO_RAPIDJSON(
-                res, "transactionIndex", toJS( _e.transactionIndex ), allocator );
-        } else {
-            res["type"] = "pending";
-            res.AddMember( "type", "pending", allocator );
-            res.AddMember( "blockNumber", rapidjson::Value(), allocator );
-            res.AddMember( "blockHash", rapidjson::Value(), allocator );
-            res.AddMember( "logIndex", rapidjson::Value(), allocator );
-            res.AddMember( "transactionHash", rapidjson::Value(), allocator );
-            res.AddMember( "transactionIndex", rapidjson::Value(), allocator );
-        }
+        res["type"] = "pending";
+        res["blockNumber"] = nullptr;
+        res["blockHash"] = nullptr;
+        res["logIndex"] = nullptr;
+        res["transactionHash"] = nullptr;
+        res["transactionIndex"] = nullptr;
     }
     return res;
 }
 
-rapidjson::Document toRapidJson( dev::eth::LocalisedTransactionReceipt const& _t,
-    rapidjson::Document::AllocatorType& allocator ) {
-    rapidjson::Document res;
-    res.SetObject();
+boost::json::object toBoostJson( dev::eth::LocalisedTransactionReceipt const& _t,
+    boost::json::storage_ptr const& _storage ) {
+    boost::json::object res( _storage );
 
-    ADD_FIELD_TO_RAPIDJSON( res, "from", toJS( _t.from() ), allocator );
-    ADD_FIELD_TO_RAPIDJSON( res, "to", toJS( _t.to() ), allocator );
+    res["from"] = toJS( _t.from() );
+    res["to"] = toJS( _t.to() );
 
-    ADD_FIELD_TO_RAPIDJSON( res, "transactionHash", toJS( _t.hash() ), allocator );
-    ADD_FIELD_TO_RAPIDJSON( res, "transactionIndex", toJS( _t.transactionIndex() ), allocator );
-    ADD_FIELD_TO_RAPIDJSON( res, "blockHash", toJS( _t.blockHash() ), allocator );
-    ADD_FIELD_TO_RAPIDJSON( res, "blockNumber", toJS( _t.blockNumber() ), allocator );
-    ADD_FIELD_TO_RAPIDJSON( res, "cumulativeGasUsed", toJS( _t.cumulativeGasUsed() ), allocator );
-    ADD_FIELD_TO_RAPIDJSON( res, "gasUsed", toJS( _t.gasUsed() ), allocator );
+    res["transactionHash"] = toJS( _t.hash() );
+    res["transactionIndex"] = toJS( _t.transactionIndex() );
+    res["blockHash"] = toJS( _t.blockHash() );
+    res["blockNumber"] = toJS( _t.blockNumber() );
+    res["cumulativeGasUsed"] = toJS( _t.cumulativeGasUsed() );
+    res["gasUsed"] = toJS( _t.gasUsed() );
 
     // The "contractAddress" field must be null for all types of trasactions but contract deployment
     // ones. The contract deployment transaction is special because it's the only type of
     // transaction with "to" filed set to null.
     dev::Address contractAddress = _t.contractAddress();
     if ( contractAddress == dev::Address( 0 ) )
-        res.AddMember( "contractAddress", rapidjson::Value(), allocator );
+        res["contractAddress"] = nullptr;
     else
-        ADD_FIELD_TO_RAPIDJSON( res, "contractAddress", toJS( contractAddress ), allocator );
+        res["contractAddress"] = toJS( contractAddress );
 
-    res.AddMember( "logs", dev::toRapidJson( _t.localisedLogs(), allocator ), allocator );
-    ADD_FIELD_TO_RAPIDJSON( res, "logsBloom", toJS( _t.bloom() ), allocator );
-    if ( _t.hasStatusCode() ) {
-        ADD_FIELD_TO_RAPIDJSON(
-            res, "status", toString0x< uint8_t >( _t.statusCode() ), allocator );
-    } else {
-        ADD_FIELD_TO_RAPIDJSON( res, "stateRoot", toJS( _t.stateRoot() ), allocator );
-    }
+    res["logs"] = dev::toBoostJson( _t.localisedLogs(), _storage );
+    res["logsBloom"] = toJS( _t.bloom() );
+    if ( _t.hasStatusCode() )
+        res["status"] = toString0x< uint8_t >( _t.statusCode() );
+    else
+        res["stateRoot"] = toJS( _t.stateRoot() );
 
     std::string strRevertReason = _t.getRevertReason();
-    if ( !strRevertReason.empty() ) {
-        ADD_FIELD_TO_RAPIDJSON( res, "revertReason", strRevertReason, allocator );
-    }
+    if ( !strRevertReason.empty() )
+        res["revertReason"] = strRevertReason;
 
-    ADD_FIELD_TO_RAPIDJSON( res, "type", toJS( _t.txType() ), allocator );
-    ADD_FIELD_TO_RAPIDJSON( res, "effectiveGasPrice", toJS( _t.effectiveGasPrice() ), allocator );
-
+    res["type"] = toJS( _t.txType() );
+    res["effectiveGasPrice"] = toJS( _t.effectiveGasPrice() );
     return res;
 }
 
@@ -578,139 +546,112 @@ TransactionSkeleton toTransactionSkeleton( Json::Value const& _json ) {
     return ret;
 }
 
-TransactionSkeleton rapidJsonToTransactionSkeleton( rapidjson::Value const& _json ) {
+namespace {
+
+// ends at the first NUL character, if there is one
+std::string toString( boost::json::string const& _s ) {
+    return _s.c_str();
+}
+
+std::optional< std::string > stringMember(
+    boost::json::object const& _json, std::string_view _name ) {
+    boost::json::value const* member = _json.if_contains( _name );
+    if ( !member )
+        return std::nullopt;
+    if ( !member->is_string() )
+        throw jsonrpc::JsonRpcException( jsonrpc::Errors::ERROR_RPC_INVALID_PARAMS );
+    return toString( member->get_string() );
+}
+
+// a JSON number is honoured only within the range of int
+std::optional< BlockNumber > filterBlockNumber( boost::json::value const& _json ) {
+    if ( boost::json::string const* name = _json.if_string() )
+        return jsToBlockNumber( toString( *name ) );
+    if ( std::int64_t const* number = _json.if_int64(); number && std::in_range< int >( *number ) )
+        return static_cast< BlockNumber >( *number );
+    return std::nullopt;
+}
+
+void addFilterAddress( LogFilter& _filter, boost::json::value const& _address ) {
+    if ( boost::json::string const* address = _address.if_string() )
+        _filter.address( jsToAddress( toString( *address ) ) );
+}
+
+void addFilterTopic( LogFilter& _filter, unsigned _index, boost::json::value const& _topic ) {
+    if ( boost::json::string const* topic = _topic.if_string() )
+        _filter.topic( _index, jsToFixed< 32 >( toString( *topic ) ) );
+}
+
+}  // namespace
+
+TransactionSkeleton boostJsonToTransactionSkeleton( boost::json::value const& _json ) {
     TransactionSkeleton ret;
-    if ( !_json.IsObject() )
+    boost::json::object const* json = _json.if_object();
+    if ( !json )
         return ret;
 
-    if ( _json.HasMember( "from" ) ) {
-        if ( !_json["from"].IsString() )
-            throw jsonrpc::JsonRpcException( jsonrpc::Errors::ERROR_RPC_INVALID_PARAMS );
-        ret.from = jsToAddress( _json["from"].GetString() );
-    }
+    if ( auto from = stringMember( *json, "from" ) )
+        ret.from = jsToAddress( *from );
 
-    if ( _json.HasMember( "to" ) ) {
-        if ( _json["to"].IsString() ) {
-            if ( strncmp( _json["to"].GetString(), "0x", 3 ) == 0 ||
-                 strncmp( _json["to"].GetString(), "", 2 ) == 0 )
-                ret.creation = true;
-            else
-                ret.to = jsToAddress( _json["to"].GetString() );
-        } else {
-            throw jsonrpc::JsonRpcException( jsonrpc::Errors::ERROR_RPC_INVALID_PARAMS );
-        }
-    } else
+    auto to = stringMember( *json, "to" );
+    if ( to && !to->empty() && *to != "0x" )
+        ret.to = jsToAddress( *to );
+    else
         ret.creation = true;
 
-    if ( _json.HasMember( "value" ) ) {
-        if ( !_json["value"].IsString() )
-            throw jsonrpc::JsonRpcException( jsonrpc::Errors::ERROR_RPC_INVALID_PARAMS );
-        ret.value = jsToU256( _json["value"].GetString() );
-    }
+    if ( auto value = stringMember( *json, "value" ) )
+        ret.value = jsToU256( *value );
 
-    if ( _json.HasMember( "gas" ) ) {
-        if ( !_json["gas"].IsString() )
-            throw jsonrpc::JsonRpcException( jsonrpc::Errors::ERROR_RPC_INVALID_PARAMS );
-        ret.gas = jsToU256( _json["gas"].GetString() );
-    }
+    if ( auto gas = stringMember( *json, "gas" ) )
+        ret.gas = jsToU256( *gas );
 
-    if ( _json.HasMember( "gasPrice" ) ) {
-        if ( !_json["gasPrice"].IsString() )
-            throw jsonrpc::JsonRpcException( jsonrpc::Errors::ERROR_RPC_INVALID_PARAMS );
-        ret.gasPrice = jsToU256( _json["gasPrice"].GetString() );
-    } else if ( _json.HasMember( "maxFeePerGas" ) ) {
-        if ( !_json["maxFeePerGas"].IsString() )
-            throw jsonrpc::JsonRpcException( jsonrpc::Errors::ERROR_RPC_INVALID_PARAMS );
-        ret.gasPrice = jsToU256( _json["maxFeePerGas"].GetString() );
-    }
+    if ( auto gasPrice = stringMember( *json, "gasPrice" ) )
+        ret.gasPrice = jsToU256( *gasPrice );
+    else if ( auto maxFeePerGas = stringMember( *json, "maxFeePerGas" ) )
+        ret.gasPrice = jsToU256( *maxFeePerGas );
 
-    if ( _json.HasMember( "code" ) ) {
-        if ( !_json["code"].IsString() )
-            throw jsonrpc::JsonRpcException( jsonrpc::Errors::ERROR_RPC_INVALID_PARAMS );
-        ret.data = jsToBytes( _json["code"].GetString(), OnFailed::Throw );
-    }
+    for ( std::string_view name : { "code", "data", "input" } )
+        if ( auto data = stringMember( *json, name ) )
+            ret.data = jsToBytes( *data, OnFailed::Throw );
 
-    if ( _json.HasMember( "data" ) ) {
-        if ( !_json["data"].IsString() )
-            throw jsonrpc::JsonRpcException( jsonrpc::Errors::ERROR_RPC_INVALID_PARAMS );
-        ret.data = jsToBytes( _json["data"].GetString(), OnFailed::Throw );
-    }
-
-    if ( _json.HasMember( "input" ) ) {
-        if ( !_json["input"].IsString() )
-            throw jsonrpc::JsonRpcException( jsonrpc::Errors::ERROR_RPC_INVALID_PARAMS );
-        ret.data = jsToBytes( _json["input"].GetString(), OnFailed::Throw );
-    }
-
-    if ( _json.HasMember( "nonce" ) ) {
-        if ( !_json["nonce"].IsString() )
-            throw jsonrpc::JsonRpcException( jsonrpc::Errors::ERROR_RPC_INVALID_PARAMS );
-        ret.nonce = jsToU256( _json["nonce"].GetString() );
-    }
+    if ( auto nonce = stringMember( *json, "nonce" ) )
+        ret.nonce = jsToU256( *nonce );
 
     return ret;
 }
 
-LogFilter rapidJsonToLogFilter( rapidjson::Value const& _json ) {
+LogFilter boostJsonToLogFilter( boost::json::value const& _json ) {
     LogFilter filter;
-    if ( !_json.IsObject() )
+    boost::json::object const* json = _json.if_object();
+    if ( !json )
         return filter;
 
-    if ( _json.HasMember( "fromBlock" ) ) {
-        if ( _json["fromBlock"].IsString() )
-            filter.withEarliest( dev::eth::jsToBlockNumber( _json["fromBlock"].GetString() ) );
-        else if ( _json["fromBlock"].IsInt() )
-            filter.withEarliest(
-                static_cast< dev::eth::BlockNumber >( _json["fromBlock"].GetInt() ) );
+    if ( boost::json::value const* fromBlock = json->if_contains( "fromBlock" ) )
+        if ( std::optional< BlockNumber > number = filterBlockNumber( *fromBlock ) )
+            filter.withEarliest( *number );
+    if ( boost::json::value const* toBlock = json->if_contains( "toBlock" ) )
+        if ( std::optional< BlockNumber > number = filterBlockNumber( *toBlock ) )
+            filter.withLatest( *number );
+    if ( boost::json::value const* address = json->if_contains( "address" ) ) {
+        if ( boost::json::array const* addresses = address->if_array() )
+            for ( boost::json::value const& addr : *addresses )
+                addFilterAddress( filter, addr );
+        else
+            addFilterAddress( filter, *address );
     }
-    if ( _json.HasMember( "toBlock" ) ) {
-        if ( _json["toBlock"].IsString() )
-            filter.withLatest( dev::eth::jsToBlockNumber( _json["toBlock"].GetString() ) );
-        else if ( _json["toBlock"].IsInt() )
-            filter.withLatest( static_cast< dev::eth::BlockNumber >( _json["toBlock"].GetInt() ) );
-    }
-    if ( _json.HasMember( "address" ) ) {
-        if ( _json["address"].IsArray() ) {
-            for ( auto const& addr : _json["address"].GetArray() ) {
-                if ( addr.IsString() )
-                    filter.address( jsToAddress( addr.GetString() ) );
-            }
-        } else if ( _json["address"].IsString() ) {
-            filter.address( jsToAddress( _json["address"].GetString() ) );
-        }
-    }
-    if ( _json.HasMember( "topics" ) && _json["topics"].IsArray() ) {
+    boost::json::value const* topics = json->if_contains( "topics" );
+    if ( topics && topics->is_array() ) {
         unsigned topicIndex = 0;
-        for ( auto const& topicValue : _json["topics"].GetArray() ) {
-            if ( topicValue.IsArray() ) {
-                for ( auto const& t : topicValue.GetArray() ) {
-                    if ( !t.IsNull() && t.IsString() )
-                        filter.topic( topicIndex, jsToFixed< 32 >( t.GetString() ) );
-                }
-            } else if ( !topicValue.IsNull() && topicValue.IsString() ) {
-                filter.topic( topicIndex, jsToFixed< 32 >( topicValue.GetString() ) );
-            }
+        for ( boost::json::value const& topicValue : topics->get_array() ) {
+            if ( boost::json::array const* alternatives = topicValue.if_array() )
+                for ( boost::json::value const& t : *alternatives )
+                    addFilterTopic( filter, topicIndex, t );
+            else
+                addFilterTopic( filter, topicIndex, topicValue );
             topicIndex++;
         }
     }
     return filter;
-}
-
-Json::Value rapidDocumentToJson( const rapidjson::Document& doc, const char* errorContext ) {
-    rapidjson::StringBuffer sb;
-    rapidjson::Writer< rapidjson::StringBuffer > writer( sb );
-    doc.Accept( writer );
-
-    Json::Value parsed;
-    Json::CharReaderBuilder rbuilder;
-    std::string errs;
-    std::istringstream iss( sb.GetString() );
-    if ( !Json::parseFromStream( rbuilder, iss, &parsed, &errs ) ) {
-        BOOST_THROW_EXCEPTION( jsonrpc::JsonRpcException( jsonrpc::Errors::ERROR_RPC_INTERNAL_ERROR,
-            std::string( "Failed to convert rapid " ) +
-                ( errorContext ? errorContext : "document" ) ) );
-    }
-    return parsed;
 }
 
 // TODO: this should be removed once we decide to remove backward compatibility with old log filters
@@ -746,36 +687,28 @@ dev::eth::LogFilter toLogFilter( Json::Value const& _json )  // commented to avo
     return filter;
 }
 
-bool validateEIP1898Json( const rapidjson::Value& jo ) {
-    if ( !jo.IsObject() )
+bool validateEIP1898Json( boost::json::value const& _json ) {
+    boost::json::object const* json = _json.if_object();
+    if ( !json )
         return false;
 
-    if ( jo.HasMember( "blockHash" ) ) {
-        if ( !jo["blockHash"].IsString() )
+    if ( boost::json::value const* blockHash = json->if_contains( "blockHash" ) ) {
+        if ( !blockHash->is_string() || json->size() > 2 )
             return false;
-
-        if ( jo.MemberCount() > 2 )
-            return false;
-
-        if ( jo.MemberCount() == 1 )
+        if ( json->size() == 1 )
             return true;
-
-        if ( !jo.HasMember( "requireCanonical" ) )
-            return false;
-        return jo["requireCanonical"].IsBool();
-    } else if ( jo.HasMember( "blockNumber" ) ) {
-        return jo["blockNumber"].IsString() && jo.MemberCount() == 1;
+        boost::json::value const* requireCanonical = json->if_contains( "requireCanonical" );
+        return requireCanonical && requireCanonical->is_bool();
     }
-
-    return false;
+    boost::json::value const* blockNumber = json->if_contains( "blockNumber" );
+    return blockNumber && blockNumber->is_string() && json->size() == 1;
 }
 
-std::string getBlockFromEIP1898Json( const rapidjson::Value& jo ) {
-    if ( jo.IsString() ) {
-        return jo.GetString();
-    }
+std::string getBlockFromEIP1898Json( boost::json::value const& _json ) {
+    if ( boost::json::string const* block = _json.if_string() )
+        return block->c_str();
 
-    if ( !dev::eth::validateEIP1898Json( jo ) )
+    if ( !dev::eth::validateEIP1898Json( _json ) )
         throw jsonrpc::JsonRpcException( jsonrpc::Errors::ERROR_RPC_INVALID_PARAMS );
 
     return "latest";

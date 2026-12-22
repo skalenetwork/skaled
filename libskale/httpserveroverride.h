@@ -40,8 +40,7 @@ typedef intptr_t ssize_t;
 #include <unistd.h>
 #endif
 
-#include <rapidjson/document.h>
-#include <rapidjson/prettywriter.h>
+#include <boost/json/fwd.hpp>
 
 #include <jsonrpccpp/common/exception.h>
 #include <jsonrpccpp/server/abstractserverconnector.h>
@@ -53,6 +52,7 @@ typedef intptr_t ssize_t;
 #include <mutex>
 #include <set>
 #include <string>
+#include <string_view>
 
 #include <skutils/console_colors.h>
 #include <skutils/dispatch.h>
@@ -165,10 +165,8 @@ protected:
 public:
     bool handleRequestWithBinaryAnswer( e_server_mode_t esm, const nlohmann::json& joRequest );
 
-    bool handleWebSocketSpecificRequest(
-        e_server_mode_t esm, const nlohmann::json& joRequest, string& strResponse );
-    bool handleWebSocketSpecificRequest(
-        e_server_mode_t esm, const nlohmann::json& joRequest, nlohmann::json& joResponse );
+    bool handleWebSocketSpecificRequest( e_server_mode_t esm, const string& strMethod,
+        const boost::json::object& joRequest, string& strResponse );
 
 protected:
     typedef void ( SkaleWsPeer::*rpc_method_t )(
@@ -210,7 +208,6 @@ private:
 
 public:
     string implPreformatTrafficJsonMessage( const string& strJSON, bool isRequest ) const;
-    string implPreformatTrafficJsonMessage( const nlohmann::json& jo, bool isRequest ) const;
 };  /// class SkaleWsPeer
 
 
@@ -316,8 +313,9 @@ public:
 
     typedef std::function< std::vector< uint8_t >( const nlohmann::json& joRequest ) >
         fn_binary_snapshot_download_t;
+    /// Sets "result" or "error" of joResponse, building them in its storage
     typedef std::function< void(
-        const rapidjson::Document& joRequest, rapidjson::Document& joResponse ) >
+        const boost::json::object& joRequest, boost::json::object& joResponse ) >
         fn_jsonrpc_call_t;
 
     static const double g_lfDefaultExecutionDurationMaxForPerformanceWarning;  // in seconds,
@@ -449,7 +447,7 @@ public:
     bool checkAdminOriginAllowed( const string& origin ) const;
 
 protected:
-    skutils::result_of_http_request implHandleHttpRequest( const nlohmann::json& _joIn,
+    skutils::result_of_http_request implHandleHttpRequest( const boost::json::value& _joIn,
         const string& _protocol, int _serverIndex, string _origin, int _ipVer, int _port,
         e_server_mode_t _esm );
 
@@ -484,15 +482,12 @@ public:
 
     void logPerformanceWarning( double lfExecutionDuration, int ipVer, const char* strProtocol,
         int nServerIndex, e_server_mode_t esm, const char* strOrigin, const char* strMethod,
-        nlohmann::json joID );
+        const boost::json::value& joID );
     void logTraceServerEvent( bool isError, int ipVer, const char* strProtocol, int nServerIndex,
         e_server_mode_t esm, const string& strMessage );
     void logTraceServerTraffic( bool isRX, dev::Logger verbosity, int ipVer,
         const char* strProtocol, int nServerIndex, e_server_mode_t esm, const char* strOrigin,
         const string& strPayload );
-    void logTraceServerTrafficEthGetLogs( bool isRX, int ipVer, const string& origin,
-        const string& dstAddress, uint16_t dstPort, const string& methodName,
-        const rapidjson::Document& payload, bool isRequest );
 
 private:
     std::map< string, jsonrpc::IClientConnectionHandler* > urlhandler;
@@ -513,11 +508,13 @@ private:
     bool implGuessProxygenRequestESM( std::list< std::shared_ptr< SkaleRelayProxygenHTTP > >& lst,
         const string& strDstAddress, int nDstPort, e_server_mode_t& esm );
 
-    skutils::result_of_http_request handleProxygenHttpRequest( const nlohmann::json& request,
+    skutils::result_of_http_request handleProxygenHttpRequest( const boost::json::value& request,
         const string& origin, int ipVer, const string& dstAddress, uint16_t port );
-    skutils::result_of_http_request_rapid handleProxygenHttpEthGetLogsRequest(
-        const rapidjson::Document& request, const string& origin, int ipVer,
-        const string& dstAddress, uint16_t port );
+    // Answers a single eth_getLogs or eth_getFilterLogs call, skipping what implHandleHttpRequest
+    // does around a call: "id" check, unddos, connection limit and call statistics
+    string handleHttpEthGetLogsRequest( const boost::json::value& request,
+        const string& methodName, const string& origin, int ipVer, const string& dstAddress,
+        uint16_t port );
 
 
     /// Loggers
@@ -545,80 +542,36 @@ public:
     nlohmann::json provideSkaleStats() override;  // abstract from dev::rpc::SkaleStatsProviderImpl
 
 protected:
-    typedef void ( SkaleServerOverride::*informational_rpc_method_t )(
-        const nlohmann::json& joRequest, nlohmann::json& joResponse );
-    typedef std::map< string, informational_rpc_method_t > informational_rpc_map_t;
-    static const informational_rpc_map_t g_informational_rpc_map;
-
-public:
-    bool handleInformationalRequest( const nlohmann::json& joRequest, nlohmann::json& joResponse );
-
-protected:
     void informational_eth_getBalance(
-        const nlohmann::json& joRequest, nlohmann::json& joResponse );
+        const boost::json::object& joRequest, boost::json::object& joResponse );
 
 public:
-    bool handleRequestWithBinaryAnswer(
-        e_server_mode_t esm, const nlohmann::json& joRequest, std::vector< uint8_t >& buffer );
+    bool handleRequestWithBinaryAnswer( const string& strMethod,
+        const boost::json::object& joRequest, std::vector< uint8_t >& buffer );
     bool handleAdminOriginFilter( const string& strMethod, const string& strOriginURL );
 
     bool isShutdownMode() const { return m_bShutdownMode; }
 
-    bool handleProtocolSpecificRequest( const string& strOrigin,
-        const rapidjson::Document& joRequest, rapidjson::Document& joResponse );
+    /// Answers the methods served without the jsoncpp server; defaultResult is the "result" of
+    /// an answer whose method sets neither "result" nor "error"
+    bool handleProtocolSpecificRequest( const string& strOrigin, e_server_mode_t esm,
+        const string& strMethod, const boost::json::object& joRequest,
+        boost::json::value defaultResult, string& strResponse );
 
 protected:
-    typedef void ( SkaleServerOverride::*rpc_method_t )( const string& strOrigin,
-        const rapidjson::Document& joRequest, rapidjson::Document& joResponse );
-    typedef std::map< string, rpc_method_t > protocol_rpc_map_t;
+    typedef std::map< std::string_view, fn_jsonrpc_call_t opts_t::* > protocol_rpc_map_t;
     static const protocol_rpc_map_t g_protocol_rpc_map;
-
-    void eth_sendRawTransaction( const string& strOrigin, const rapidjson::Document& joRequest,
-        rapidjson::Document& joResponse );
-
-    void eth_getTransactionReceipt( const string& strOrigin, const rapidjson::Document& joRequest,
-        rapidjson::Document& joResponse );
-
-    void eth_call( const string& strOrigin, const rapidjson::Document& joRequest,
-        rapidjson::Document& joResponse );
-
-    void eth_getBalance( const string& strOrigin, const rapidjson::Document& joRequest,
-        rapidjson::Document& joResponse );
-
-    void eth_getStorageAt( const string& strOrigin, const rapidjson::Document& joRequest,
-        rapidjson::Document& joResponse );
-
-    void eth_getTransactionCount( const string& strOrigin, const rapidjson::Document& joRequest,
-        rapidjson::Document& joResponse );
-
-    void eth_getCode( const string& strOrigin, const rapidjson::Document& joRequest,
-        rapidjson::Document& joResponse );
-
-    void eth_getLogs( const string& strOrigin, const rapidjson::Document& joRequest,
-        rapidjson::Document& joResponse );
-
-    void eth_getFilterLogs( const string& strOrigin, const rapidjson::Document& joRequest,
-        rapidjson::Document& joResponse );
 
     mutex_type mtxStats_;
     nlohmann::json generateBlocksStats();
 
-protected:
-    typedef void ( SkaleServerOverride::*rpc_http_method_t )( const string& strOrigin,
-        e_server_mode_t esm, const nlohmann::json& joRequest, nlohmann::json& joResponse );
-    typedef std::map< string, rpc_http_method_t > http_rpc_map_t;
-    static const http_rpc_map_t g_http_rpc_map;
-    bool handleHttpSpecificRequest( const string& strOrigin, e_server_mode_t esm,
-        const string& strRequest, string& strResponse );
-    bool handleHttpSpecificRequest( const string& strOrigin, e_server_mode_t esm,
-        const nlohmann::json& joRequest, nlohmann::json& joResponse );
-
 public:
-    string implPreformatTrafficJsonMessage( const string& strJSON, bool isRequest ) const;
-    string implPreformatTrafficJsonMessage( const nlohmann::json& jo, bool isRequest ) const;
+    /// Shortened copies of requests and answers for the trace log
+    static string implPreformatTrafficJsonMessage( const string& strJSON, bool isRequest );
+    static string implPreformatTrafficJsonMessage( const boost::json::value& jo, bool isRequest );
     static size_t g_nMaxStringValueLengthForJsonLogs;
     static size_t g_nMaxStringValueLengthForTransactionParams;
-    static void stat_transformJsonForLogOutput( nlohmann::json& jo, bool isRequest,
+    static void stat_transformJsonForLogOutput( boost::json::value& jo, bool isRequest,
         size_t nMaxStringValueLengthForJsonLogs, size_t nMaxStringValueLengthForTransactionParams,
         size_t nCallIndent = 0 );
 
@@ -627,10 +580,7 @@ public:
     friend class SkaleWsPeer;
 
 private:
-    static bool isValidRequestToTransformLogs( const nlohmann::json& _request );
-    static void addRapidJsonError(
-        rapidjson::Document& target, int code, const std::string& message );
-
+    static bool isValidRequestToTransformLogs( const boost::json::object& _request );
 };  /// class SkaleServerOverride
 
 

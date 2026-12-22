@@ -20,8 +20,11 @@
 #pragma GCC diagnostic ignored "-Wdeprecated"
 
 #include <algorithm>
+#include <condition_variable>
+#include <deque>
 #include <fstream>
 #include <limits>
+#include <mutex>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -75,7 +78,7 @@
 #include <libweb3jsonrpc/Skale.h>
 #include <libweb3jsonrpc/Test.h>
 #include <libweb3jsonrpc/Web3.h>
-#include <libweb3jsonrpc/rapidjson_handlers.h>
+#include <libweb3jsonrpc/fast_rpc_handlers.h>
 #include <test/tools/libtesteth/TestHelper.h>
 #include <test/tools/libtesteth/TestOutputHelper.h>
 #include <boost/process.hpp>
@@ -641,7 +644,7 @@ struct JsonRpcFixture : public TestOutputHelperFixture {
         //
         SkaleServerOverride::opts_t serverOpts;
 
-        inject_rapidjson_handlers( serverOpts, ethFace );
+        inject_fast_rpc_handlers( serverOpts, ethFace );
 
         serverOpts.netOpts_.bindOptsStandard_.cntServers_ = 1;
         serverOpts.netOpts_.bindOptsStandard_.strAddrHTTP4_ = chainParams->getSelfNodeIp();
@@ -4429,6 +4432,707 @@ BOOST_AUTO_TEST_CASE( oversized_request_is_rejected ) {
     BOOST_CHECK( !isHttpError );
     BOOST_CHECK_MESSAGE( answer.find( "\"result\"" ) != string::npos, answer.substr( 0, 200 ) );
     BOOST_REQUIRE_NO_THROW( fixture.rpcClient->eth_blockNumber() );
+}
+
+// What the server answered to a request body sent as is
+static Json::Value askRawHttp( JsonRpcFixture& fixture, const string& body ) {
+    bool isHttpError = false;
+    const string answer = postRawHttp( fixture, body, isHttpError );
+    BOOST_REQUIRE_MESSAGE( !isHttpError, answer );
+    Json::Value parsedAnswer;
+    BOOST_REQUIRE_MESSAGE( Json::Reader().parse( answer, parsedAnswer, false ), answer );
+    return parsedAnswer;
+}
+
+static Json::Value jsonOf( const string& text ) {
+    Json::Value value;
+    BOOST_REQUIRE_MESSAGE( Json::Reader().parse( text, value, false ), text );
+    return value;
+}
+
+static string rawCall( const string& method, const string& params, const string& id = "1" ) {
+    return R"({"jsonrpc":"2.0","id":)" + id + R"(,"method":")" + method + R"(","params":)" +
+           params + "}";
+}
+
+static Json::Value chainIdOf( JsonRpcFixture& fixture ) {
+    return fixture.rpcClient->CallMethod( "eth_chainId", Json::Value( Json::arrayValue ) );
+}
+
+static bool isRefusedAsBadRequest( const Json::Value& answer ) {
+    return answer.size() == 2 && answer["error"].isString() &&
+           answer["error"].asString().rfind( "Bad JSON RPC request: ", 0 ) == 0;
+}
+
+// Deploys a contract and returns its address
+static string deployContract( JsonRpcFixture& fixture, const string& code ) {
+    Json::Value create;
+    create["from"] = toJS( fixture.coinbase.address() );
+    create["code"] = code;
+    create["gas"] = "180000";
+    const string txHash = fixture.rpcClient->eth_sendTransaction( create );
+    dev::eth::mineTransaction( *( fixture.client ), 1 );
+    const Json::Value receipt = fixture.rpcClient->eth_getTransactionReceipt( txHash );
+    BOOST_REQUIRE( receipt["contractAddress"].isString() );
+    return receipt["contractAddress"].asString();
+}
+
+// A call of this contract emits a log of 32 zero bytes with the topic 0xabab...ab
+static string logEmitterTopic() {
+    string topic = "0x";
+    for ( size_t i = 0; i < 32; ++i )
+        topic += "ab";
+    return topic;
+}
+static string logEmitterCode() {
+    // PUSH32 topic, PUSH1 32, PUSH1 0, LOG1, STOP, behind a constructor that returns it
+    return "0x602780600b6000396000f37f" + logEmitterTopic().substr( 2 ) + "60206000a100";
+}
+
+// Sends a transaction that makes the contract emit its log, returns the hash
+static string emitLog( JsonRpcFixture& fixture, const string& contractAddress ) {
+    Json::Value transaction;
+    transaction["from"] = toJS( fixture.coinbase.address() );
+    transaction["to"] = contractAddress;
+    transaction["gas"] = "100000";
+    const string txHash = fixture.rpcClient->eth_sendTransaction( transaction );
+    dev::eth::mineTransaction( *( fixture.client ), 1 );
+    return txHash;
+}
+
+// One more connector of the fixture's node that listens on WebSocket, and a client of it
+struct WsConnection {
+    SkaleServerOverride* connector = nullptr;  // owned by the RPC server of the fixture
+    skutils::ws::client client;
+    std::mutex mutex;
+    std::condition_variable condition;
+    std::deque< string > answers;
+
+    explicit WsConnection( JsonRpcFixture& fixture,
+        e_server_mode_t esm = e_server_mode_t::esm_standard, const string& erc20Address = "" ) {
+        SkaleServerOverride::opts_t opts = fixture.skale_server_connector->opts_;
+        opts.netOpts_.bindOptsStandard_ = SkaleServerOverride::net_bind_opts_t();
+        opts.strEthErc20Address_ = erc20Address;
+        connector = new SkaleServerOverride( fixture.chainParams, fixture.client.get(), opts );
+        fixture.rpcServer->addConnector( connector );
+        SkaleServerOverride::net_bind_opts_t& bindOpts =
+            esm == e_server_mode_t::esm_standard ?
+                connector->opts_.netOpts_.bindOptsStandard_ :
+                connector->opts_.netOpts_.bindOptsInformational_;
+        bindOpts.strAddrWS4_ = "127.0.0.1";  // lws needs an address that an interface has
+        bool isListening = false;
+        for ( size_t attempt = 0; attempt < 20 && !isListening; ++attempt ) {
+            bindOpts.nBasePortWS4_ = std::rand() % 64000 + 1025;
+            isListening = connector->StartListening();
+            if ( !isListening )
+                connector->StopListening();
+        }
+        BOOST_REQUIRE( isListening );
+
+        client.onMessage_ = [this]( skutils::ws::basic_participant&, skutils::ws::hdl_t,
+                                skutils::ws::opcv, const std::string& message ) {
+            if ( message.find( "\"eth_subscription\"" ) != string::npos )
+                return;  // a notification, not an answer
+            std::lock_guard< std::mutex > lock( mutex );
+            answers.push_back( message );
+            condition.notify_all();
+        };
+        client.enableRestartTimer( false );
+        const string url =
+            "ws://" + bindOpts.strAddrWS4_ + ":" + std::to_string( bindOpts.nBasePortWS4_ );
+        bool isConnected = false;
+        for ( size_t attempt = 0; attempt < 50 && !isConnected; ++attempt ) {
+            isConnected = client.open( url );
+            if ( !isConnected )
+                std::this_thread::sleep_for( std::chrono::milliseconds( 100 ) );
+        }
+        BOOST_REQUIRE_MESSAGE( isConnected, url );
+    }
+
+    ~WsConnection() {
+        client.close();
+        connector->StopListening();
+    }
+
+    string askRaw( const string& message ) {
+        BOOST_REQUIRE( client.sendMessage( message ) );
+        std::unique_lock< std::mutex > lock( mutex );
+        BOOST_REQUIRE_MESSAGE( condition.wait_for( lock, std::chrono::seconds( 60 ),
+                                   [this]() { return !answers.empty(); } ),
+            "no answer to " + message.substr( 0, 200 ) );
+        const string answer = answers.front();
+        answers.pop_front();
+        return answer;
+    }
+
+    Json::Value ask( const string& message ) { return jsonOf( askRaw( message ) ); }
+};
+
+BOOST_AUTO_TEST_CASE( fast_calls_over_http ) {
+    JsonRpcFixture fixture;
+    dev::eth::simulateMining( *( fixture.client ), 1 );
+    const string sender = "\"" + toJS( fixture.coinbase.address() ) + "\"";
+    const string balance = toJS( fixture.client->balanceAt( fixture.coinbase.address() ) );
+
+    // whatever the id is, it comes back
+    for ( const string& id : vector< string >{ "1", "-7", "18446744073709551615", R"("abc")", R"("")", "null",
+              "true", R"([1,"a"])", R"({"k":null})", R"("\u043f\u0440 \"q\"")" } ) {
+        const Json::Value answer =
+            askRawHttp( fixture, rawCall( "eth_getBalance", "[" + sender + R"(,"latest"])", id ) );
+        BOOST_CHECK_EQUAL( answer.size(), 3 );
+        BOOST_CHECK_EQUAL( answer["jsonrpc"], "2.0" );
+        BOOST_CHECK_EQUAL( answer["id"], jsonOf( id ) );
+        BOOST_CHECK_EQUAL( answer["result"], balance );
+    }
+
+    const string contract = deployContract( fixture, logEmitterCode() );
+    const string txHash = emitLog( fixture, contract );
+    const string quotedContract = "\"" + contract + "\"";
+    auto resultOf = [&fixture]( const string& method, const string& params ) {
+        const Json::Value answer = askRawHttp( fixture, rawCall( method, params ) );
+        BOOST_REQUIRE_MESSAGE( answer.isMember( "result" ) && !answer.isMember( "error" ),
+            method + params + " " + answer.toStyledString() );
+        return answer["result"];
+    };
+
+    BOOST_CHECK_EQUAL( resultOf( "eth_getTransactionCount", "[" + sender + R"(,"latest"])" ), "0x2" );
+    BOOST_CHECK_EQUAL(
+        resultOf( "eth_getTransactionCount", "[" + sender + R"(,{"blockNumber":"0x1"}])" ), "0x2" );
+    BOOST_CHECK_EQUAL( resultOf( "eth_getCode", "[" + quotedContract + R"(,"latest"])" ),
+        "0x" + logEmitterCode().substr( 24 ) );
+    BOOST_CHECK_EQUAL( resultOf( "eth_getCode", "[" + sender + R"(,"latest"])" ), "0x" );
+    BOOST_CHECK_EQUAL( resultOf( "eth_getStorageAt", "[" + quotedContract + R"(,"0x0","latest"])" ),
+        "0x" + string( 64, '0' ) );
+    BOOST_CHECK_EQUAL(
+        resultOf( "eth_call", R"([{"to":)" + quotedContract + R"(,"data":"0x01"},"latest"])" ),
+        "0x" );
+
+    // a receipt and logs are the same as the jsoncpp server writes them
+    const Json::Value receipt = resultOf( "eth_getTransactionReceipt", "[\"" + txHash + "\"]" );
+    BOOST_CHECK_EQUAL( receipt,
+        dev::eth::toJson( fixture.client->localisedTransactionReceipt( h256( txHash ) ) ) );
+    BOOST_CHECK_EQUAL( receipt["logs"].size(), 1 );
+    BOOST_CHECK( receipt["contractAddress"].isNull() );
+    BOOST_CHECK(
+        resultOf( "eth_getTransactionReceipt", "[\"0x" + string( 64, '1' ) + "\"]" ).isNull() );
+
+    const string logsFilter = R"({"fromBlock":"0x1","toBlock":"latest","address":)" + quotedContract;
+    const Json::Value logs = resultOf( "eth_getLogs", "[" + logsFilter + "}]" );
+    BOOST_REQUIRE_EQUAL( logs.size(), 1 );
+    Json::Value logsOfReceipt = receipt["logs"];
+    logsOfReceipt[0]["polarity"] = true;  // not known to a receipt
+    BOOST_CHECK_EQUAL( logs, logsOfReceipt );
+    BOOST_CHECK_EQUAL( logs[0]["topics"][0], logEmitterTopic() );
+    BOOST_CHECK_EQUAL( logs[0]["data"], "0x" + string( 64, '0' ) );
+    BOOST_CHECK_EQUAL( logs[0]["transactionHash"], txHash );
+    BOOST_CHECK_EQUAL( resultOf( "eth_getLogs",
+                           "[" + logsFilter + R"(,"topics":[[")" + logEmitterTopic() + "\"]]}]" ),
+        logs );
+    BOOST_CHECK_EQUAL( resultOf( "eth_getLogs", R"([{"blockHash":)" +
+                                                    receipt["blockHash"].toStyledString() + "}]" ),
+        logs );
+    BOOST_CHECK( resultOf( "eth_getLogs",
+                     "[" + logsFilter + R"(,"topics":["0x)" + string( 64, '1' ) + "\"]}]" )
+                     .empty() );
+
+    const string filterId = fixture.rpcClient->eth_newFilter( jsonOf( logsFilter + "}" ) );
+    BOOST_CHECK_EQUAL( resultOf( "eth_getFilterLogs", "[\"" + filterId + "\"]" ), logs );
+    // the same over the jsoncpp server
+    BOOST_CHECK_EQUAL( fixture.rpcClient->eth_getFilterLogs( filterId ), logs );
+}
+
+BOOST_AUTO_TEST_CASE( fast_calls_report_errors ) {
+    JsonRpcFixture fixture;
+    const string sender = "\"" + toJS( fixture.coinbase.address() ) + "\"";
+    auto errorOf = [&fixture]( const string& method, const string& params ) {
+        const Json::Value answer = askRawHttp( fixture, rawCall( method, params, "\"e\"" ) );
+        BOOST_REQUIRE_MESSAGE( answer.isMember( "error" ) && !answer.isMember( "result" ),
+            method + params + " " + answer.toStyledString() );
+        BOOST_CHECK_EQUAL( answer["id"], "e" );
+        BOOST_CHECK_EQUAL( answer["jsonrpc"], "2.0" );
+        BOOST_CHECK( answer["error"]["message"].isString() );
+        return answer["error"]["code"].asInt();
+    };
+
+    const vector< std::pair< string, string > > invalidParams = {
+        { "eth_getBalance", "[]" },
+        { "eth_getBalance", "[" + sender + "]" },
+        { "eth_getBalance", "[" + sender + R"(,"latest",1])" },
+        { "eth_getBalance", R"([5,"latest"])" },
+        { "eth_getBalance", "[" + sender + ",5]" },
+        { "eth_getBalance", "[" + sender + R"(,{"blockNumber":1}])" },
+        { "eth_getBalance", R"({"address":)" + sender + "}" },
+        { "eth_getBalance", "null" },
+        { "eth_getTransactionCount", "[" + sender + "]" },
+        { "eth_getTransactionCount", R"([null,"latest"])" },
+        { "eth_getCode", "[[" + sender + R"(],"latest"])" },
+        { "eth_getStorageAt", "[" + sender + R"(,"0x0"])" },
+        { "eth_getStorageAt", "[" + sender + R"(,0,"latest"])" },
+        { "eth_getStorageAt", "[" + sender + R"(,"0x0",{}])" },
+        { "eth_call", R"(["0x00","latest"])" },
+        { "eth_call", R"([{"to":5},"latest"])" },
+        { "eth_call", "[{\"to\":" + sender + "}]" },
+        { "eth_call", "[{\"to\":" + sender + R"(,"data":1},"latest"])" },
+        { "eth_getTransactionReceipt", "[1]" },
+        { "eth_getTransactionReceipt", "[]" },
+        { "eth_sendRawTransaction", "[5]" },
+        { "eth_sendRawTransaction", R"(["0x00","0x00"])" },
+        { "eth_getFilterLogs", "[0]" },
+        { "eth_getFilterLogs", "[]" },
+        { "eth_getLogs", "[5]" },
+        { "eth_getLogs", "[{},{}]" },
+        { "eth_getLogs", R"([{"blockHash":5}])" },
+        { "eth_getLogs", R"([{"fromBlock":"0x1","blockHash":"0x)" + string( 64, '1' ) + "\"}]" },
+    };
+    for ( const auto& [method, params] : invalidParams )
+        BOOST_CHECK_MESSAGE(
+            errorOf( method, params ) == jsonrpc::Errors::ERROR_RPC_INVALID_PARAMS,
+            method + params );
+    // a method that is missing in the request altogether
+    Json::Value answer = askRawHttp( fixture, R"({"jsonrpc":"2.0","id":2,"method":"eth_call"})" );
+    BOOST_CHECK_EQUAL( answer["error"]["code"], jsonrpc::Errors::ERROR_RPC_INVALID_PARAMS );
+    BOOST_CHECK_EQUAL( answer["id"], 2 );
+
+    // what the node itself refuses comes with the code of custom errors
+    BOOST_CHECK_EQUAL( errorOf( "eth_sendRawTransaction", R"(["0x00"])" ), -32004 );
+    // an exception that is not about JSON RPC ends the call with the code of server errors
+    BOOST_CHECK_EQUAL( errorOf( "eth_call", "[{\"to\":" + sender + R"(,"gas":"lots"},"latest"])" ),
+        -32000 );
+
+    BOOST_REQUIRE_NO_THROW( fixture.rpcClient->eth_blockNumber() );
+}
+
+BOOST_AUTO_TEST_CASE( batch_of_fast_and_legacy_calls ) {
+    JsonRpcFixture fixture;
+    dev::eth::simulateMining( *( fixture.client ), 1 );
+    const string sender = "\"" + toJS( fixture.coinbase.address() ) + "\"";
+    const string balance = toJS( fixture.client->balanceAt( fixture.coinbase.address() ) );
+    const string contract = deployContract( fixture, logEmitterCode() );
+    emitLog( fixture, contract );
+    const string logsFilter =
+        R"({"fromBlock":"0x1","toBlock":"latest","address":")" + contract + "\"}";
+
+    const string batch =
+        "[" + rawCall( "eth_blockNumber", "[]", "1" ) + "," +
+        rawCall( "eth_getBalance", "[" + sender + R"(,"latest"])", "\"two\"" ) + "," +
+        rawCall( "eth_getLogs", "[" + logsFilter + "]", "3" ) + "," +
+        rawCall( "foo_bar", "[]", "4" ) + "," + rawCall( "eth_getBalance", "[]", "null" ) + "," +
+        rawCall( "eth_getBlockByNumber", R"(["0x1",false])", "\"six\"" ) + "," +
+        rawCall( "web3_sha3", R"(["0x\u0036\u0038"])", "7" ) + "]";
+    const Json::Value answers = askRawHttp( fixture, batch );
+    BOOST_REQUIRE( answers.isArray() );
+    BOOST_REQUIRE_EQUAL( answers.size(), 7 );
+    for ( const Json::Value& answer : answers )
+        BOOST_CHECK_EQUAL( answer["jsonrpc"], "2.0" );
+    BOOST_CHECK_EQUAL( answers[0]["id"], 1 );
+    BOOST_CHECK_EQUAL( answers[0]["result"], "0x3" );
+    BOOST_CHECK_EQUAL( answers[1]["id"], "two" );
+    BOOST_CHECK_EQUAL( answers[1]["result"], balance );
+    BOOST_CHECK_EQUAL( answers[2]["id"], 3 );
+    BOOST_CHECK_EQUAL( answers[2]["result"], fixture.rpcClient->eth_getLogs( jsonOf( logsFilter ) ) );
+    BOOST_CHECK_EQUAL( answers[2]["result"].size(), 1 );
+    BOOST_CHECK_EQUAL( answers[3]["id"], 4 );
+    BOOST_CHECK_EQUAL( answers[3]["error"]["code"], jsonrpc::Errors::ERROR_RPC_METHOD_NOT_FOUND );
+    BOOST_CHECK( answers[4]["id"].isNull() );
+    BOOST_CHECK_EQUAL( answers[4]["error"]["code"], jsonrpc::Errors::ERROR_RPC_INVALID_PARAMS );
+    BOOST_CHECK( !answers[4].isMember( "result" ) );
+    BOOST_CHECK_EQUAL( answers[5]["id"], "six" );
+    BOOST_CHECK_EQUAL( answers[5]["result"]["number"], "0x1" );
+    BOOST_CHECK_EQUAL( answers[6]["id"], 7 );
+    BOOST_CHECK_EQUAL( answers[6]["result"], fixture.rpcClient->web3_sha3( "0x68" ) );
+
+    // each call of a batch is answered by the same code as a single call
+    BOOST_CHECK_EQUAL( askRawHttp( fixture, rawCall( "eth_blockNumber", "[]", "1" ) ), answers[0] );
+    BOOST_CHECK_EQUAL(
+        askRawHttp( fixture, rawCall( "eth_getBalance", "[" + sender + R"(,"latest"])", "\"two\"" ) ),
+        answers[1] );
+    BOOST_CHECK_EQUAL( askRawHttp( fixture, rawCall( "foo_bar", "[]", "4" ) ), answers[3] );
+
+    bool isHttpError = false;
+    BOOST_CHECK_EQUAL( postRawHttp( fixture, "[]", isHttpError ), "[]" );
+    BOOST_CHECK_EQUAL( postRawHttp( fixture, " [ ] ", isHttpError ), "[]" );
+    const Json::Value single = askRawHttp( fixture, "[" + rawCall( "eth_chainId", "[]" ) + "]" );
+    BOOST_REQUIRE_EQUAL( single.size(), 1 );
+    BOOST_CHECK_EQUAL( single[0]["result"], chainIdOf( fixture ) );
+
+    // a call that fails inside the server does not take the others with it
+    const Json::Value withFailure = askRawHttp(
+        fixture, "[" + rawCall( "eth_chainId", "[]", "1" ) + "," +
+                     rawCall( "eth_call", "[{\"to\":" + sender + R"(,"gas":"lots"},"latest"])", "2" ) +
+                     "," + rawCall( "eth_getBalance", "[" + sender + R"(,"latest"])", "3" ) + "]" );
+    BOOST_REQUIRE_EQUAL( withFailure.size(), 3 );
+    BOOST_CHECK_EQUAL( withFailure[0]["result"], chainIdOf( fixture ) );
+    BOOST_CHECK_EQUAL( withFailure[1]["error"]["code"], -32000 );
+    BOOST_CHECK_EQUAL( withFailure[2]["result"], balance );
+
+    // the limit on the number of calls
+    fixture.skale_server_connector->maxCountInBatchJsonRpcRequest_ = 3;
+    const string call = rawCall( "eth_chainId", "[]" );
+    BOOST_CHECK_EQUAL( askRawHttp( fixture, "[" + call + "," + call + "," + call + "]" ).size(), 3 );
+    BOOST_CHECK( isRefusedAsBadRequest(
+        askRawHttp( fixture, "[" + call + "," + call + "," + call + "," + call + "]" ) ) );
+    BOOST_REQUIRE_NO_THROW( fixture.rpcClient->eth_blockNumber() );
+}
+
+BOOST_AUTO_TEST_CASE( malformed_requests_are_refused ) {
+    JsonRpcFixture fixture;
+    const string call = rawCall( "eth_chainId", "[]" );
+
+    for ( const string& notJson : vector< string >{ "", " ", "{", call + "}", call.substr( 0, call.size() - 1 ) + ",}",
+              call + call, "{'id':1}", R"({"id":NaN,"method":"eth_chainId"})" } ) {
+        const Json::Value answer = askRawHttp( fixture, notJson );
+        BOOST_CHECK_EQUAL( answer.size(), 2 );
+        BOOST_CHECK_MESSAGE( answer["error"].asString().rfind( "JSON parse error: ", 0 ) == 0,
+            notJson + " " + answer.toStyledString() );
+        BOOST_CHECK_EQUAL( answer["id"], "0xBADF00D" );
+    }
+
+    // JSON that is not a call, or a batch that holds such
+    const vector< string > withoutId = { "5", "\"eth_chainId\"", "null", "true", "{}",
+        R"({"jsonrpc":"2.0","method":"eth_chainId","params":[]})",
+        R"({"jsonrpc":"2.0","method":"eth_getBalance","params":[]})",
+        R"({"jsonrpc":"2.0","id":1E400,"method":"eth_chainId","params":[]})", "[5]", "[[" + call + "]]",
+        "[" + call + ",5]", "[" + call + R"(,{"jsonrpc":"2.0","method":"eth_chainId"}])",
+        "[" + call + R"(,{"jsonrpc":"2.0","id":2}])" };
+    for ( const string& request : withoutId ) {
+        const Json::Value answer = askRawHttp( fixture, request );
+        BOOST_CHECK_MESSAGE( isRefusedAsBadRequest( answer ), request + answer.toStyledString() );
+        BOOST_CHECK_EQUAL( answer["id"], "0xBADF00D" );
+    }
+    for ( const string& request : vector< string >{ R"({"jsonrpc":"2.0","id":7,"params":[]})",
+              R"({"jsonrpc":"2.0","id":7,"method":5})", R"({"jsonrpc":"2.0","id":7,"method":null})",
+              R"({"jsonrpc":"2.0","id":7,"method":""})", R"({"id":7,"method":["eth_chainId"]})" } ) {
+        const Json::Value answer = askRawHttp( fixture, request );
+        BOOST_CHECK_MESSAGE( isRefusedAsBadRequest( answer ), request + answer.toStyledString() );
+        BOOST_CHECK_EQUAL( answer["id"], 7 );
+    }
+    // the refused request is given back, written again
+    BOOST_CHECK_EQUAL( askRawHttp( fixture, R"( { "id" : 7 , "params" : [ "\u0041" ] } )" )["error"],
+        R"(Bad JSON RPC request: {"id":7,"params":["A"]})" );
+
+    // what is left to the jsoncpp server to refuse
+    Json::Value answer = askRawHttp( fixture, R"({"id":1,"method":"eth_chainId","params":[]})" );
+    BOOST_CHECK_EQUAL( answer["error"]["code"], jsonrpc::Errors::ERROR_RPC_INVALID_REQUEST );
+    answer = askRawHttp( fixture, rawCall( "eth_chainId", "\"x\"" ) );
+    BOOST_CHECK_EQUAL( answer["error"]["code"], jsonrpc::Errors::ERROR_RPC_INVALID_REQUEST );
+
+    // accepted all the same: a byte order mark, spaces, members given twice
+    for ( const string& request : vector< string >{ "\xEF\xBB\xBF" + call, " \r\n\t" + call + "\n",
+              R"({"jsonrpc":"2.0","id":3,"id":1,"method":"foo","method":"eth_chainId","params":[]})" } ) {
+        answer = askRawHttp( fixture, request );
+        BOOST_CHECK_EQUAL( answer["id"], 1 );
+        BOOST_CHECK_EQUAL( answer["result"], chainIdOf( fixture ) );
+    }
+    BOOST_REQUIRE_NO_THROW( fixture.rpcClient->eth_blockNumber() );
+}
+
+// A single eth_getLogs or eth_getFilterLogs call over HTTP skips the checks of other calls
+BOOST_AUTO_TEST_CASE( single_logs_call_over_http ) {
+    JsonRpcFixture fixture;
+
+    Json::Value answer = askRawHttp(
+        fixture, R"({"jsonrpc":"2.0","method":"eth_getLogs","params":[{"fromBlock":"0x0"}]})" );
+    BOOST_CHECK_EQUAL( answer.size(), 2 );
+    BOOST_CHECK_EQUAL( answer["jsonrpc"], "2.0" );
+    BOOST_CHECK( answer["result"].isArray() );
+
+    answer = askRawHttp( fixture, R"({"method":"eth_getFilterLogs","id":"f","params":[5]})" );
+    BOOST_CHECK_EQUAL( answer.size(), 3 );
+    BOOST_CHECK_EQUAL( answer["id"], "f" );
+    BOOST_CHECK_EQUAL( answer["error"]["code"], jsonrpc::Errors::ERROR_RPC_INVALID_PARAMS );
+
+    answer = askRawHttp( fixture, R"({"method":"eth_getLogs","id":1E400})" );
+    BOOST_CHECK_EQUAL( answer.size(), 2 );
+    BOOST_CHECK_EQUAL( answer["error"]["code"], jsonrpc::Errors::ERROR_RPC_INVALID_PARAMS );
+
+    // more calls from one address than unddos lets through, none is refused
+    fixture.skale_server_connector->unddos_.load_settings_from_json(
+        nlohmann::json::parse( R"({"origins":[{"origin":["*"],"max_calls_per_second":2,
+            "max_calls_per_minute":2,"ban_peak":60,"ban_lengthy":60}]})" ) );
+    for ( size_t i = 0; i < 10; ++i ) {
+        answer = askRawHttp( fixture, rawCall( "eth_getLogs", R"([{"fromBlock":"0x0"}])" ) );
+        BOOST_CHECK( answer.isMember( "result" ) );
+    }
+    answer = Json::Value( Json::arrayValue );
+    // while other calls, and the same call in a batch, are
+    for ( size_t i = 0; i < 10 && !answer.isObject(); ++i )
+        answer = askRawHttp(
+            fixture, "[" + rawCall( "eth_getLogs", R"([{"fromBlock":"0x0"}])" ) + "]" );
+    BOOST_REQUIRE_MESSAGE( answer.isObject(), answer.toStyledString() );
+    BOOST_CHECK_MESSAGE( answer["error"].asString().rfind( "Banned due to", 0 ) == 0,
+        answer.toStyledString() );
+}
+
+BOOST_AUTO_TEST_CASE( calls_over_web_socket ) {
+    JsonRpcFixture fixture;
+    dev::eth::simulateMining( *( fixture.client ), 1 );
+    const string sender = "\"" + toJS( fixture.coinbase.address() ) + "\"";
+    const string balance = toJS( fixture.client->balanceAt( fixture.coinbase.address() ) );
+    const string contract = deployContract( fixture, logEmitterCode() );
+    const string txHash = emitLog( fixture, contract );
+    const string logsFilter =
+        R"({"fromBlock":"0x1","toBlock":"latest","address":")" + contract + "\"}";
+    const string getBalance = rawCall( "eth_getBalance", "[" + sender + R"(,"latest"])", "\"b\"" );
+    WsConnection ws( fixture );
+
+    // a fast call, a call of the jsoncpp server, errors of both
+    Json::Value answer = ws.ask( getBalance );
+    BOOST_CHECK_EQUAL( answer.size(), 3 );
+    BOOST_CHECK_EQUAL( answer["jsonrpc"], "2.0" );
+    BOOST_CHECK_EQUAL( answer["id"], "b" );
+    BOOST_CHECK_EQUAL( answer["result"], balance );
+    BOOST_CHECK_EQUAL( ws.ask( rawCall( "eth_chainId", "[]", "[2]" ) ),
+        askRawHttp( fixture, rawCall( "eth_chainId", "[]", "[2]" ) ) );
+    BOOST_CHECK_EQUAL( ws.ask( rawCall( "eth_getLogs", "[" + logsFilter + "]" ) )["result"],
+        fixture.rpcClient->eth_getLogs( jsonOf( logsFilter ) ) );
+    BOOST_CHECK_EQUAL(
+        ws.ask( rawCall( "eth_getTransactionReceipt", "[\"" + txHash + "\"]" ) )["result"],
+        fixture.rpcClient->eth_getTransactionReceipt( txHash ) );
+    answer = ws.ask( rawCall( "eth_getBalance", "[]", "null" ) );
+    BOOST_CHECK_EQUAL( answer.size(), 3 );
+    BOOST_CHECK( answer["id"].isNull() );
+    BOOST_CHECK_EQUAL( answer["error"]["code"], jsonrpc::Errors::ERROR_RPC_INVALID_PARAMS );
+    BOOST_CHECK_EQUAL( ws.ask( rawCall( "foo_bar", "[]" ) )["error"]["code"],
+        jsonrpc::Errors::ERROR_RPC_METHOD_NOT_FOUND );
+    answer = ws.ask( rawCall( "eth_call", "[{\"to\":" + sender + R"(,"gas":"lots"},"latest"])", "9" ) );
+    BOOST_CHECK_EQUAL( answer["id"], 9 );
+    BOOST_CHECK_EQUAL( answer["error"]["code"], -32000 );
+
+    // a batch is answered in one message, in the order of its calls
+    answer = ws.ask( "[" + rawCall( "eth_chainId", "[]", "1" ) + "," + getBalance + "," +
+                     rawCall( "foo_bar", "[]", "3" ) + "," +
+                     rawCall( "eth_getLogs", "[5]", "4" ) + "]" );
+    BOOST_REQUIRE_EQUAL( answer.size(), 4 );
+    BOOST_CHECK_EQUAL( answer[0]["id"], 1 );
+    BOOST_CHECK_EQUAL( answer[0]["result"], chainIdOf( fixture ) );
+    BOOST_CHECK_EQUAL( answer[1]["id"], "b" );
+    BOOST_CHECK_EQUAL( answer[1]["result"], balance );
+    BOOST_CHECK_EQUAL( answer[2]["id"], 3 );
+    BOOST_CHECK_EQUAL( answer[2]["error"]["code"], jsonrpc::Errors::ERROR_RPC_METHOD_NOT_FOUND );
+    BOOST_CHECK_EQUAL( answer[3]["id"], 4 );
+    BOOST_CHECK_EQUAL( answer[3]["error"]["code"], jsonrpc::Errors::ERROR_RPC_INVALID_PARAMS );
+    BOOST_CHECK_EQUAL( ws.askRaw( "[]" ), "[]" );
+    BOOST_CHECK_EQUAL( ws.ask( "[" + getBalance + "]" ).size(), 1 );
+
+    // subscriptions
+    answer = ws.ask( rawCall( "eth_subscribe", R"(["newHeads"])", "\"s\"" ) );
+    BOOST_CHECK_EQUAL( answer["id"], "s" );
+    BOOST_REQUIRE( answer["result"].isString() );
+    const string subscription = answer["result"].asString();
+    answer = ws.ask( "[" + rawCall( "eth_unsubscribe", "[\"" + subscription + "\"]", "1" ) + "," +
+                     getBalance + "]" );
+    BOOST_REQUIRE_EQUAL( answer.size(), 2 );
+    BOOST_CHECK_EQUAL( answer[0]["id"], 1 );
+    BOOST_CHECK( !answer[0].isMember( "error" ) );
+    BOOST_CHECK_EQUAL( answer[1]["result"], balance );
+    answer = ws.ask( rawCall( "eth_subscribe", R"(["nonsense"])", "5" ) );
+    BOOST_CHECK_EQUAL( answer["id"], 5 );
+    BOOST_CHECK_EQUAL( answer["error"]["code"], -32603 );
+    BOOST_CHECK_EQUAL( ws.ask( rawCall( "eth_subscribe", R"({"a":1})" ) )["error"]["code"], -32602 );
+
+    // what is not a call is refused with the message itself, and with the id of the last call
+    // of the message that was a call
+    auto isRefused = []( const Json::Value& refusal, const string& message, const Json::Value& id ) {
+        return refusal.size() == 3 && refusal["jsonrpc"] == "2.0" && refusal["id"] == id &&
+               refusal["error"]["code"] == -32000 &&
+               refusal["error"]["message"] == "Bad JSON RPC request: " + message;
+    };
+    const string call = rawCall( "eth_chainId", "[]", "8" );
+    for ( const string& message : vector< string >{ "{", "nonsense", "5", "null", "{}", "[5]",
+              R"({"jsonrpc":"2.0","method":"eth_chainId","params":[]})",
+              R"({"jsonrpc":"2.0","id":1E400,"method":"eth_chainId","params":[]})",
+              R"({"jsonrpc":"2.0","id":8,"params":[]})", R"({"jsonrpc":"2.0","id":8,"method":5})" } )
+        BOOST_CHECK_MESSAGE( isRefused( ws.ask( message ), message, "-1" ), message );
+    for ( const string& message : vector< string >{ "[" + call + ",5]",
+              "[" + call + R"(,{"jsonrpc":"2.0","method":"eth_chainId"}])",
+              "[" + call + R"(,{"jsonrpc":"2.0","id":9,"method":5}])" } )
+        BOOST_CHECK_MESSAGE( isRefused( ws.ask( message ), message, 8 ), message );
+
+    const size_t maxDepth = skutils::json_limits::MAX_NESTING_DEPTH;
+    auto nested = []( size_t depth ) { return string( depth, '[' ) + string( depth, ']' ); };
+    BOOST_CHECK( isRefused( ws.ask( nested( maxDepth ) ), nested( maxDepth ), "-1" ) );
+    for ( const string& tooDeep : vector< string >{ nested( maxDepth + 1 ), nested( 10000 ),
+              R"({"jsonrpc":"2.0","id":1,"method":"eth_getLogs","params":)" + nested( maxDepth ) +
+                  "}" } ) {
+        answer = ws.ask( tooDeep );
+        BOOST_CHECK_EQUAL( answer.size(), 3 );
+        BOOST_CHECK( answer["id"].isNull() );
+        BOOST_CHECK_EQUAL( answer["error"]["code"], -32600 );
+        BOOST_CHECK_EQUAL( answer["error"]["message"],
+            "Bad JSON RPC request: JSON is nested deeper than 64 levels" );
+    }
+
+    ws.connector->maxCountInBatchJsonRpcRequest_ = 2;
+    BOOST_CHECK_EQUAL( ws.ask( "[" + call + "," + call + "]" ).size(), 2 );
+    const string tooLong = "[" + call + "," + call + "," + call + "]";
+    BOOST_CHECK( isRefused( ws.ask( tooLong ), tooLong, 8 ) );
+
+    // and the connection still serves
+    BOOST_CHECK_EQUAL( ws.ask( "\xEF\xBB\xBF " + getBalance )["result"], balance );
+}
+
+BOOST_AUTO_TEST_CASE( web_socket_calls_are_limited_by_unddos ) {
+    JsonRpcFixture fixture;
+    WsConnection ws( fixture );
+    ws.connector->unddos_.load_settings_from_json(
+        nlohmann::json::parse( R"({"origins":[{"origin":["*"],"max_calls_per_second":2,
+            "max_calls_per_minute":2,"ban_peak":60,"ban_lengthy":60}]})" ) );
+    Json::Value answer;
+    for ( size_t i = 0; i < 10 && !answer.isMember( "error" ); ++i )
+        answer = ws.ask( rawCall( "eth_chainId", "[]", "\"u\"" ) );
+    BOOST_CHECK_EQUAL( answer.size(), 3 );
+    BOOST_CHECK_EQUAL( answer["id"], "u" );
+    BOOST_CHECK_EQUAL( answer["error"]["code"], -32000 );
+    BOOST_CHECK_EQUAL(
+        answer["error"]["message"], "Too many request for this method from this IP address" );
+}
+
+// The informational endpoint answers eth_getBalance with the balance of an ERC20 token
+BOOST_AUTO_TEST_CASE( informational_get_balance ) {
+    JsonRpcFixture fixture;
+    dev::eth::simulateMining( *( fixture.client ), 1 );
+    const string sender = "\"" + toJS( fixture.coinbase.address() ) + "\"";
+    const string balance = toJS( fixture.client->balanceAt( fixture.coinbase.address() ) );
+    // a "token" that answers 42 to whatever it is asked:
+    // PUSH1 42, PUSH1 0, MSTORE, PUSH1 32, PUSH1 0, RETURN, behind a constructor that returns it
+    const string token = deployContract( fixture, "0x600a80600b6000396000f3602a60005260206000f3" );
+    const string tokenBalance = "0x" + string( 62, '0' ) + "2a";
+    const string getBalance = rawCall( "eth_getBalance", "[" + sender + R"(,"latest"])", "\"i\"" );
+
+    WsConnection informational( fixture, e_server_mode_t::esm_informational, token );
+    Json::Value answer = informational.ask( getBalance );
+    BOOST_CHECK_EQUAL( answer.size(), 3 );
+    BOOST_CHECK_EQUAL( answer["jsonrpc"], "2.0" );
+    BOOST_CHECK_EQUAL( answer["id"], "i" );
+    BOOST_CHECK_EQUAL( answer["result"], tokenBalance );
+    BOOST_CHECK_EQUAL(
+        informational.ask( rawCall( "eth_getBalance", "[" + sender + "]" ) )["result"], tokenBalance );
+    answer = informational.ask( "[" + getBalance + "," + rawCall( "eth_chainId", "[]" ) + "]" );
+    BOOST_CHECK_EQUAL( answer[0]["result"], tokenBalance );
+    BOOST_CHECK_EQUAL( answer[1]["result"], chainIdOf( fixture ) );
+
+    // other methods are served as on the standard endpoint
+    BOOST_CHECK_EQUAL(
+        informational.ask( rawCall( "eth_getTransactionCount", "[" + sender + R"(,"latest"])" ) ),
+        askRawHttp( fixture, rawCall( "eth_getTransactionCount", "[" + sender + R"(,"latest"])" ) ) );
+    BOOST_CHECK_EQUAL( informational.ask( rawCall( "eth_blockNumber", "[]" ) ),
+        askRawHttp( fixture, rawCall( "eth_blockNumber", "[]" ) ) );
+
+    const vector< std::pair< string, string > > badParams = {
+        { R"({"jsonrpc":"2.0","id":1,"method":"eth_getBalance"})",
+            R"("params" must be array for "eth_getBalance")" },
+        { rawCall( "eth_getBalance", "{}" ), R"("params" must be array for "eth_getBalance")" },
+        { rawCall( "eth_getBalance", "[]" ),
+            R"("params" must be non-empty array for "eth_getBalance")" },
+        { rawCall( "eth_getBalance", "[5]" ),
+            R"("params[0]" must be address string for "eth_getBalance")" },
+    };
+    for ( const auto& [request, message] : badParams ) {
+        answer = informational.ask( request );
+        BOOST_CHECK_EQUAL( answer["error"]["code"], -32000 );
+        BOOST_CHECK_EQUAL( answer["error"]["message"], message );
+    }
+
+    // the standard endpoint of the same node answers with the balance of the account
+    WsConnection standard( fixture, e_server_mode_t::esm_standard, token );
+    BOOST_CHECK_EQUAL( standard.ask( getBalance )["result"], balance );
+}
+
+// The answer of skale_downloadSnapshotFragment is not JSON when "isBinary" is asked for
+BOOST_AUTO_TEST_CASE( binary_answer_over_http ) {
+    JsonRpcFixture fixture;
+    nlohmann::json seenParams;
+    fixture.skale_server_connector->opts_.fn_binary_snapshot_download_ =
+        [&seenParams]( const nlohmann::json& params ) {
+            seenParams = params;
+            return std::vector< uint8_t >{ 's', 'n', 'a', 'p', 0x01, 0xff };
+        };
+    auto download = []( const string& params, const string& id = "1" ) {
+        return rawCall( "skale_downloadSnapshotFragment", params, id );
+    };
+    bool isHttpError = false;
+
+    BOOST_CHECK_EQUAL(
+        postRawHttp( fixture, download( R"({"isBinary":true,"from":7,"size":"0x10"})" ), isHttpError ),
+        string( "snap\x01\xff" ) );
+    BOOST_CHECK( !isHttpError );
+    BOOST_CHECK( seenParams == nlohmann::json::parse( R"({"isBinary":true,"from":7,"size":"0x10"})" ) );
+
+    // a binary answer is the whole answer, also from inside a batch
+    BOOST_CHECK_EQUAL( postRawHttp( fixture,
+                           "[" + rawCall( "eth_chainId", "[]" ) + "," +
+                               download( R"({"isBinary":true})" ) + "]",
+                           isHttpError ),
+        string( "snap\x01\xff" ) );
+
+    // without "isBinary" the call is one of the jsoncpp server
+    seenParams = nullptr;
+    for ( const string& params : vector< string >{ R"({"isBinary":false,"from":7})", R"({"from":7})", "[true]", "5" } ) {
+        const Json::Value answer = askRawHttp( fixture, download( params ) );
+        BOOST_CHECK_MESSAGE( answer.isMember( "jsonrpc" ), params + answer.toStyledString() );
+    }
+    BOOST_CHECK(
+        askRawHttp( fixture, R"({"jsonrpc":"2.0","id":1,"method":"skale_downloadSnapshotFragment"})" )
+            .isMember( "jsonrpc" ) );
+    BOOST_CHECK( seenParams.is_null() );
+
+    const Json::Value answer = askRawHttp( fixture, download( R"({"isBinary":"yes"})", "4" ) );
+    BOOST_CHECK_EQUAL( answer["id"], 4 );
+    BOOST_CHECK_EQUAL( answer["error"]["code"], -32000 );
+    BOOST_CHECK_EQUAL( answer["error"]["message"], "\"isBinary\" must be boolean" );
+}
+
+BOOST_AUTO_TEST_CASE( traffic_is_shortened_for_the_trace_log ) {
+    auto shortened = []( const string& text, bool isRequest ) {
+        return SkaleServerOverride::implPreformatTrafficJsonMessage( text, isRequest );
+    };
+    const string longText( 300, 'x' );
+    const string cutText = string( 200, 'x' ) + "...";
+
+    // strings of an answer are cut at any depth of objects, but not inside arrays
+    BOOST_CHECK_EQUAL( shortened( R"({"id":1,"result":{"a":")" + longText + R"(","b":[")" + longText +
+                                      R"("],"c":"short","d":null}})",
+                           false ),
+        R"({"id":1,"result":{"a":")" + cutText + R"(","b":[")" + longText +
+            R"("],"c":"short","d":null}})" );
+    BOOST_CHECK_EQUAL( shortened( "\"" + longText + "\"", false ), "\"" + cutText + "\"" );
+    BOOST_CHECK_EQUAL( shortened( "[\"" + longText + "\"]", true ), "[\"" + longText + "\"]" );
+    BOOST_CHECK_EQUAL( shortened( " { \"a\" : 1.5 } ", true ), R"({"a":1.5E0})" );
+
+    // a raw transaction is cut shorter, in a request only
+    const string rawTransaction = "0x" + string( 100, 'f' );
+    const string sendRaw = rawCall( "eth_sendRawTransaction", "[\"" + rawTransaction + "\",5,\"0x00\"]" );
+    BOOST_CHECK_EQUAL( shortened( sendRaw, true ),
+        rawCall( "eth_sendRawTransaction", "[\"" + rawTransaction.substr( 0, 64 ) + "...\",5,\"0x00\"]" ) );
+    BOOST_CHECK_EQUAL( shortened( sendRaw, false ), sendRaw );
+    const string otherCall = rawCall( "eth_call", "[\"" + rawTransaction + "\"]" );
+    BOOST_CHECK_EQUAL( shortened( otherCall, true ), otherCall );
+    const string notArray = rawCall( "eth_sendRawTransaction", "\"" + longText + "\"" );
+    BOOST_CHECK_EQUAL( shortened( notArray, true ),
+        rawCall( "eth_sendRawTransaction", "\"" + cutText + "\"" ) );
+
+    BOOST_CHECK_EQUAL( shortened( "{", true ), "bad JSON request" );
+    BOOST_CHECK_EQUAL( shortened( "{", false ), "bad JSON response {" );
+
+    // limits that are switched off
+    auto transformed = []( const string& text, size_t maxLength, size_t maxParamLength ) {
+        boost::json::value value = boost::json::parse( text );
+        SkaleServerOverride::stat_transformJsonForLogOutput(
+            value, true, maxLength, maxParamLength );
+        return boost::json::serialize( value );
+    };
+    const string nestedText = R"({"a":[{"b":")" + longText + "\"}]}";
+    for ( size_t off : { size_t( 0 ), string::npos } ) {
+        BOOST_CHECK_EQUAL( transformed( sendRaw, off, off ), sendRaw );
+        BOOST_CHECK_EQUAL( transformed( nestedText, off, off ), nestedText );
+        // only the parameters of a raw transaction are cut
+        BOOST_CHECK_EQUAL( transformed( nestedText, off, 64 ), nestedText );
+    }
+    BOOST_CHECK_EQUAL( transformed( sendRaw, string::npos, 10 ),
+        rawCall( "eth_sendRawTransaction", "[\"" + rawTransaction.substr( 0, 10 ) + "...\",5,\"0x00\"]" ) );
+    BOOST_CHECK_EQUAL( transformed( R"({"a":"12345","b":7})", 3, 0 ), R"({"a":"123...","b":7})" );
+    // a raw transaction is looked for at the top of a request only
+    BOOST_CHECK_EQUAL( transformed( "[" + sendRaw + "]", 0, 10 ), "[" + sendRaw + "]" );
 }
 
 #ifndef FAIR

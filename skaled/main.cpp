@@ -82,7 +82,7 @@
 #include <libweb3jsonrpc/TracingFace.h>
 #endif
 #include <libweb3jsonrpc/Web3.h>
-#include <libweb3jsonrpc/rapidjson_handlers.h>
+#include <libweb3jsonrpc/fast_rpc_handlers.h>
 
 #include <jsonrpccpp/server/connectors/httpserver.h>
 
@@ -2582,7 +2582,7 @@ int main( int argc, char** argv ) {
                 const string rpcIp4 = isRpcLoopback ? "127.0.0.1" : chainParams->getSelfNodeIp();
                 const string rpcIp6 = isRpcLoopback ? "::1" : chainParams->getSelfNodeIpV6();
                 SkaleServerOverride::opts_t serverOpts;
-                inject_rapidjson_handlers( serverOpts, pEthFace );
+                inject_fast_rpc_handlers( serverOpts, pEthFace );
                 serverOpts.fn_binary_snapshot_download_ = fn_binary_snapshot_download;
                 serverOpts.netOpts_.bindOptsStandard_.cntServers_ = cntServersStd;
                 serverOpts.netOpts_.bindOptsStandard_.strAddrHTTP4_ = rpcIp4;

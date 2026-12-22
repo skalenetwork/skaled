@@ -30,7 +30,7 @@
 #include <jsonrpccpp/common/exception.h>
 #include <jsonrpccpp/server.h>
 #include <libdevcore/Common.h>
-#include <rapidjson/document.h>
+#include <boost/json/fwd.hpp>
 #include <iosfwd>
 #include <memory>
 
@@ -199,12 +199,8 @@ public:
     virtual Json::Value eth_getFilterChangesEx( std::string const& _filterId ) override;
     //    virtual Json::Value eth_getFilterLogsEx( std::string const& _filterId ) override;
     virtual Json::Value eth_getLogs( Json::Value const& _json ) override;
-    rapidjson::Document eth_getLogs(
-        rapidjson::Value const& _json, rapidjson::Document::AllocatorType& _responseAllocator );
-    // Adapter functions used for unit tests to use old json interface
-    // Should be removed once everything is moved to rapidjson
-    rapidjson::Document eth_getFilterLogsAsRapid(
-        std::string const& _filterId, rapidjson::Document::AllocatorType& _responseAllocator );
+    eth::LocalisedLogEntries getLogs( boost::json::value const& _json );
+    eth::LocalisedLogEntries getFilterLogs( std::string const& _filterId );
     Json::Value eth_getFilterLogsAsJson( std::string const& _filterId );
     //    virtual Json::Value eth_getLogsEx( Json::Value const& _json ) override;
     virtual Json::Value eth_getWork() override;

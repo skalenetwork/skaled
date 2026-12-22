@@ -36,8 +36,6 @@
 #include <libskale/SkipInvalidTransactionsPatch.h>
 #include <libweb3jsonrpc/JsonHelper.h>
 
-#include <rapidjson/stringbuffer.h>
-#include <rapidjson/writer.h>
 
 #include <csignal>
 #include <exception>
@@ -45,6 +43,7 @@
 
 #include <skutils/console_colors.h>
 #include <skutils/eth_utils.h>
+#include <skutils/json_rpc.h>
 
 using namespace std;
 using namespace jsonrpc;
@@ -916,19 +915,16 @@ Json::Value Eth::eth_getFilterChangesEx( string const& _filterId ) {
     }
 }
 
-rapidjson::Document Eth::eth_getLogs(
-    rapidjson::Value const& _json, rapidjson::Document::AllocatorType& _responseAllocator ) {
+LocalisedLogEntries Eth::getLogs( boost::json::value const& _json ) {
     try {
-        rapidjson::StringBuffer buffer;
-        rapidjson::Writer< rapidjson::StringBuffer > writer( buffer );
-        _json.Accept( writer );
-
-        LogFilter filter = rapidJsonToLogFilter( _json );
-        if ( _json.HasMember( "blockHash" ) && !_json["blockHash"].IsNull() ) {
-            if ( _json.HasMember( "fromBlock" ) || _json.HasMember( "toBlock" ) )
+        boost::json::object const& json = _json.as_object();
+        LogFilter filter = boostJsonToLogFilter( _json );
+        boost::json::value const* blockHash = json.if_contains( "blockHash" );
+        if ( blockHash && !blockHash->is_null() ) {
+            if ( json.contains( "fromBlock" ) || json.contains( "toBlock" ) )
                 BOOST_THROW_EXCEPTION( JsonRpcException( Errors::ERROR_RPC_INVALID_PARAMS,
                     "fromBlock and toBlock are not allowed if blockHash is present" ) );
-            string strHash = _json["blockHash"].GetString();
+            string strHash( blockHash->as_string().c_str() );
             if ( strHash.empty() )
                 throw std::invalid_argument( "blockHash cannot be an empty string" );
             uint64_t number = m_eth.numberFromHash( jsToFixed< 32 >( strHash ) );
@@ -939,11 +935,7 @@ rapidjson::Document Eth::eth_getLogs(
             filter.withEarliest( number );
             filter.withLatest( number );
         }
-        auto logs = client()->logs( filter );
-        auto result = toRapidJson( logs, _responseAllocator );
-
-        return result;
-
+        return client()->logs( filter );
     } catch ( const LogFilterTooBig& ) {
         BOOST_THROW_EXCEPTION( logFilterTooBigError( LIMIT_EXCEEDED_ERR_CODE ) );
     } catch ( const TooBigResponse& ) {
@@ -959,12 +951,9 @@ rapidjson::Document Eth::eth_getLogs(
     }
 }
 
-rapidjson::Document Eth::eth_getFilterLogsAsRapid(
-    string const& _filterId, rapidjson::Document::AllocatorType& _responseAllocator ) {
+LocalisedLogEntries Eth::getFilterLogs( string const& _filterId ) {
     try {
-        auto logs = client()->logs( static_cast< unsigned int >( jsToInt( _filterId ) ) );
-        auto result = toRapidJson( logs, _responseAllocator );
-        return result;
+        return client()->logs( static_cast< unsigned int >( jsToInt( _filterId ) ) );
     } catch ( const TooBigResponse& ) {
         BOOST_THROW_EXCEPTION( JsonRpcException( LIMIT_EXCEEDED_ERR_CODE,
             "Block range limit exceeded. Maximum allowed number of requested blocks is " +
@@ -980,26 +969,17 @@ rapidjson::Document Eth::eth_getFilterLogsAsRapid(
 
 
 Json::Value Eth::eth_getLogs( Json::Value const& _json ) {
-    rapidjson::Document filterDoc;
-    {
-        Json::StreamWriterBuilder wbuilder;
-        std::string serialized = Json::writeString( wbuilder, _json );
-        filterDoc.Parse( serialized.c_str() );
-        if ( filterDoc.HasParseError() ) {
-            BOOST_THROW_EXCEPTION(
-                JsonRpcException( Errors::ERROR_RPC_INVALID_PARAMS, "Invalid filter JSON" ) );
-        }
-    }
-    rapidjson::Document rapidResult = eth_getLogs( filterDoc, filterDoc.GetAllocator() );
-    return dev::eth::rapidDocumentToJson( rapidResult, "logs" );
+    boost::system::error_code ec;
+    boost::json::value filter =
+        skutils::json_rpc::parse( Json::writeString( Json::StreamWriterBuilder(), _json ), ec );
+    if ( ec )
+        BOOST_THROW_EXCEPTION(
+            JsonRpcException( Errors::ERROR_RPC_INVALID_PARAMS, "Invalid filter JSON" ) );
+    return toJson( getLogs( filter ) );
 }
 
 Json::Value Eth::eth_getFilterLogsAsJson( std::string const& _filterId ) {
-    rapidjson::Document allocHolder;
-    allocHolder.SetObject();
-    rapidjson::Document rapidResult =
-        eth_getFilterLogsAsRapid( _filterId, allocHolder.GetAllocator() );
-    return dev::eth::rapidDocumentToJson( rapidResult, "filter logs" );
+    return toJson( getFilterLogs( _filterId ) );
 }
 
 Json::Value Eth::eth_getWork() {

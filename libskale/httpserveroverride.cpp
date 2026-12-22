@@ -37,6 +37,7 @@
 #include <iostream>
 #include <list>
 #include <set>
+#include <span>
 #include <sstream>
 #include <unordered_map>
 #include <vector>
@@ -67,12 +68,9 @@
 #include <libweb3jsonrpc/Eth.h>
 #include <libweb3jsonrpc/Skale.h>
 
-#include <rapidjson/document.h>
-#include <rapidjson/stringbuffer.h>
-#include <rapidjson/writer.h>
-
 #include <skutils/eth_utils.h>
 #include <skutils/json_limits.h>
+#include <skutils/json_rpc.h>
 #include <skutils/multithreading.h>
 #include <skutils/network.h>
 #include <skutils/task_performance.h>
@@ -109,6 +107,58 @@ namespace fs = boost::filesystem;
 
 using nlohmann::json;
 using skutils::unddos::e_high_load_detection_result_t;
+
+namespace {
+
+const boost::json::value c_unknownId( "-1" );
+
+/// The calls of a request: the elements of a batch, or the request itself
+std::span< const boost::json::value > callsOf( const boost::json::value& _request ) {
+    if ( const boost::json::array* batch = _request.if_array() )
+        return { batch->data(), batch->size() };
+    return { &_request, 1 };
+}
+
+/// method and id are those of the last call checked, unddos and error answers use them
+struct checked_calls_t {
+    bool isValid = false;
+    string method;
+    const boost::json::value* id = &c_unknownId;
+};
+
+/// Every call needs a "method" name and an "id", a batch must not exceed _maxCountInBatch
+checked_calls_t checkCalls( const boost::json::value& _request, size_t _maxCountInBatch ) {
+    checked_calls_t checked;
+    for ( const boost::json::value& call : callsOf( _request ) ) {
+        const std::string_view method = skutils::json_rpc::method_of( call );
+        if ( method.empty() )
+            return checked;
+        checked.method = method;
+        const boost::json::value* id = skutils::json_rpc::id_of( call );
+        if ( !id )
+            return checked;
+        checked.id = id;
+    }
+    checked.isValid = !_request.is_array() || _request.get_array().size() <= _maxCountInBatch;
+    return checked;
+}
+
+/// _batch starts as "[" and is closed with "]" after the last answer
+void appendToBatch( string& _batch, const string& _answer ) {
+    if ( _batch.size() > 1 )
+        _batch += ',';
+    _batch += _answer;
+}
+
+void shortenString( boost::json::value& _jo, size_t _maxLength ) {
+    boost::json::string* str = _jo.if_string();
+    if ( str && str->size() > _maxLength ) {
+        str->resize( _maxLength );
+        str->append( "..." );
+    }
+}
+
+}  // namespace
 
 namespace skale {
 namespace server {
@@ -497,80 +547,33 @@ void SkaleWsPeer::onMessage( const std::string& msg, skutils::ws::opcv eOpCode )
             << " got binary message and will try to interpret it as text: " << msg;
     }
     skutils::retain_release_ptr< SkaleWsPeer > pThis = this;
-    // must be checked before any parsing: the JSON documents built below are copied and
-    // serialized recursively
-    if ( skutils::json_limits::nesting_depth_exceeds( msg ) ) {
-        std::string e = "Bad JSON RPC request: JSON is nested deeper than " +
-                        std::to_string( skutils::json_limits::MAX_NESTING_DEPTH ) + " levels";
+    auto fnAnswerBadRequest = [this, &pThis]( const boost::json::value& joID, int nCode,
+                                  const std::string& e ) {
         BOOST_LOG( m_loggerError ) << pThis->getRelay().nfoGetSchemeUC() + "/" +
                                           std::to_string( pThis->getRelay().serverIndex() ) +
                                           "/ERR " + pThis->desc() + " " + e;
-        json joErrorObj;
-        joErrorObj["code"] = -32600;
-        joErrorObj["message"] = e;
-        json joErrorResponse;
-        joErrorResponse["jsonrpc"] = "2.0";
-        joErrorResponse["id"] = nullptr;
-        joErrorResponse["error"] = joErrorObj;
-        pThis.get_unconst()->sendMessage( joErrorResponse.dump() );
+        pThis.get_unconst()->sendMessage( skutils::json_rpc::error_answer( joID, nCode, e ) );
+    };
+    // the calls are served later from the queue of this peer, the storage lives as long as they do
+    boost::system::error_code ec;
+    const auto pRequest = std::make_shared< const boost::json::value >( skutils::json_rpc::parse(
+        msg, ec, boost::json::make_shared_resource< boost::json::monotonic_resource >() ) );
+    if ( ec == boost::json::error::too_deep ) {
+        fnAnswerBadRequest( nullptr, -32600,
+            "Bad JSON RPC request: JSON is nested deeper than " +
+                std::to_string( skutils::json_limits::MAX_NESTING_DEPTH ) + " levels" );
         return;
     }
-    nlohmann::json jarrRequest;
-    std::string strMethod;
-    nlohmann::json joID = "-1";
-    bool isBatch = false;
-    try {
-        // fetch method name and id earlier
-        nlohmann::json joRequestOriginal = nlohmann::json::parse( msg );
-        if ( joRequestOriginal.is_array() ) {
-            isBatch = true;
-            jarrRequest = joRequestOriginal;
-        } else {
-            jarrRequest = nlohmann::json::array();
-            jarrRequest.push_back( joRequestOriginal );
-        }
-        for ( const nlohmann::json& joRequest : jarrRequest ) {
-            std::string strMethodWalk =
-                skutils::tools::getFieldSafe< std::string >( joRequest, "method" );
-            if ( strMethodWalk.empty() )
-                throw std::runtime_error( "Bad JSON RPC request, \"method\" name is missing" );
-            strMethod = strMethodWalk;
-            if ( joRequest.count( "id" ) == 0 )
-                throw std::runtime_error( "Bad JSON RPC request, \"id\" name is missing" );
-            joID = joRequest["id"];
-        }  // for( const nlohmann::json & joRequest : jarrRequest )
-        if ( isBatch ) {
-            size_t cntInBatch = jarrRequest.size();
-            if ( cntInBatch > pSO->maxCountInBatchJsonRpcRequest_ )
-                throw std::runtime_error( "Bad JSON RPC request, too much requests in batch" );
-        }
-    } catch ( ... ) {
-        if ( strMethod.empty() ) {
-            if ( isBatch )
-                strMethod = "batch_json_rpc_request";
-            else
-                strMethod = "unknown_json_rpc_method";
-        }
-        std::string e = "Bad JSON RPC request: " + msg;
-        BOOST_LOG( m_loggerError ) << pThis->getRelay().nfoGetSchemeUC() + "/" +
-                                          std::to_string( pThis->getRelay().serverIndex() ) +
-                                          "/ERR " + pThis->desc() + " " + e;
-
-        json joErrorResponse;
-        joErrorResponse["jsonrpc"] = "2.0";
-        joErrorResponse["id"] = joID;
-        json joErrorObj;
-        joErrorObj["code"] = -32000;
-        joErrorObj["message"] = string( e );
-        joErrorResponse["error"] = joErrorObj;
-        string strResponse = joErrorResponse.dump();
-        pThis.get_unconst()->sendMessage( skutils::tools::trim_copy( strResponse ) );
+    const checked_calls_t checked =
+        ec ? checked_calls_t() : checkCalls( *pRequest, pSO->maxCountInBatchJsonRpcRequest_ );
+    if ( !checked.isValid ) {
+        fnAnswerBadRequest( *checked.id, -32000, "Bad JSON RPC request: " + msg );
         return;
     }
     //
     // unddos
     skutils::unddos::e_high_load_detection_result_t ehldr =
-        pSO->unddos_.register_call_from_origin( m_strUnDdosOrigin, strMethod );
+        pSO->unddos_.register_call_from_origin( m_strUnDdosOrigin, checked.method );
     switch ( ehldr ) {
     case skutils::unddos::e_high_load_detection_result_t::ehldr_detected_ban_per_sec:  // ban by too
                                                                                        // high load
@@ -579,17 +582,9 @@ void SkaleWsPeer::onMessage( const std::string& msg, skutils::ws::opcv eOpCode )
                                                                                        // high load
                                                                                        // per second
     case skutils::unddos::e_high_load_detection_result_t::ehldr_already_banned:  // still banned
-    case skutils::unddos::e_high_load_detection_result_t::ehldr_bad_origin: {
-        json joErrorResponse;
-        joErrorResponse["id"] = joID;
-        joErrorResponse["jsonrpc"] = "2.0";
-        json joErrorObj;
-        joErrorObj["code"] = -32000;
-        joErrorObj["message"] = "Too many request for this method from this IP address";
-        joErrorResponse["error"] = joErrorObj;
-        string strResponse = joErrorResponse.dump();
-        pThis.get_unconst()->sendMessage( skutils::tools::trim_copy( strResponse ) );
-    }
+    case skutils::unddos::e_high_load_detection_result_t::ehldr_bad_origin:
+        pThis.get_unconst()->sendMessage( skutils::json_rpc::error_answer(
+            *checked.id, -32000, "Too many request for this method from this IP address" ) );
         return;
     case skutils::unddos::e_high_load_detection_result_t::ehldr_no_error:
     default: {
@@ -598,16 +593,14 @@ void SkaleWsPeer::onMessage( const std::string& msg, skutils::ws::opcv eOpCode )
     }  // switch( ehldr )
     //
     // WS-processing-lambda
-    auto fnAsyncMessageHandler = [this, pThis, jarrRequest, pSO,
-                                     isBatch]() -> void {  // WS-processing-lambda
-        nlohmann::json jarrBatchAnswer;
+    auto fnAsyncMessageHandler = [this, pThis, pRequest, pSO]() -> void {  // WS-processing-lambda
+        const bool isBatch = pRequest->is_array();
+        std::string strBatchAnswer( "[" );
         std::unique_ptr< dev::Logger > logger;
-        if ( isBatch )
-            jarrBatchAnswer = nlohmann::json::array();
-        for ( const json& joRequest : jarrRequest ) {
-            string strRequest = joRequest.dump();
-            string strMethod = skutils::tools::getFieldSafe< string >( joRequest, "method" );
-            json joID = joRequest["id"];
+        for ( const boost::json::value& call : callsOf( *pRequest ) ) {
+            const boost::json::object& joRequest = call.get_object();
+            const string strMethod( skutils::json_rpc::method_of( call ) );
+            const boost::json::value& joID = *skutils::json_rpc::id_of( call );
             //
             std::string strPerformanceQueueName =
                 skutils::tools::format( "rpc/%s/%zu/%s", pThis->getRelay().nfoGetSchemeUC().c_str(),
@@ -622,58 +615,40 @@ void SkaleWsPeer::onMessage( const std::string& msg, skutils::ws::opcv eOpCode )
                     << " >>> " + pThis->getRelay().nfoGetSchemeUC() + "/" +
                            std::to_string( pThis->getRelay().serverIndex() ) + "/RX >>> " +
                            pThis->desc() + " >>> " +
-                           pThis->implPreformatTrafficJsonMessage( joRequest, true );
+                           SkaleServerOverride::implPreformatTrafficJsonMessage( call, true );
             std::string strResponse;
-            try {
-                if ( !pThis.get_unconst()->handleWebSocketSpecificRequest(
-                         pThis->getRelay().esm_, joRequest, strResponse ) ) {
-                    jsonrpc::IClientConnectionHandler* handler = pSO->GetHandler( "/" );
-                    if ( handler == nullptr )
-                        throw std::runtime_error( "No client connection handler found" );
-                    handler->HandleRequest( strRequest, strResponse );
-                }
-
-                nlohmann::json joResponse = nlohmann::json::parse( strResponse );
-            } catch ( const std::exception& ex ) {
-                BOOST_LOG( m_loggerError )
-                    << pThis->getRelay().nfoGetSchemeUC() + "/" +
-                           std::to_string( pThis->getRelay().serverIndex() ) + "/ERR " +
-                           pThis->desc() + " " + ex.what();
-                json joErrorResponse;
-                joErrorResponse["jsonrpc"] = "2.0";
-                joErrorResponse["id"] = joID;
-                json joErrorObj;
-                joErrorObj["code"] = -32000;
-                joErrorObj["message"] = string( ex.what() );
-                joErrorResponse["error"] = joErrorObj;
-                strResponse = joErrorResponse.dump();
-            } catch ( ... ) {
-                const char* e = "unknown exception in SkaleServerOverride";
+            auto fnAnswerError = [&]( const char* e ) {
                 BOOST_LOG( m_loggerError )
                     << pThis->getRelay().nfoGetSchemeUC() + "/" +
                            std::to_string( pThis->getRelay().serverIndex() ) + "/ERR " +
                            pThis->desc() + " " + e;
-                json joErrorResponse;
-                joErrorResponse["jsonrpc"] = "2.0";
-                joErrorResponse["id"] = joID;
-                json joErrorObj;
-                joErrorObj["code"] = -32000;
-                joErrorObj["message"] = string( e );
-                joErrorResponse["error"] = joErrorObj;
-                strResponse = joErrorResponse.dump();
+                strResponse = skutils::json_rpc::error_answer( joID, -32000, e );
+            };
+            try {
+                if ( !pThis.get_unconst()->handleWebSocketSpecificRequest(
+                         pThis->getRelay().esm_, strMethod, joRequest, strResponse ) ) {
+                    jsonrpc::IClientConnectionHandler* handler = pSO->GetHandler( "/" );
+                    if ( handler == nullptr )
+                        throw std::runtime_error( "No client connection handler found" );
+                    handler->HandleRequest( boost::json::serialize( call ), strResponse );
+                }
+                if ( strResponse.empty() )
+                    throw std::runtime_error( "No answer from JSON RPC handler" );
+            } catch ( const std::exception& ex ) {
+                fnAnswerError( ex.what() );
+            } catch ( ... ) {
+                fnAnswerError( "unknown exception in SkaleServerOverride" );
             }
-            if ( logger = pSO->getLoggerFromMethodTraceVerbosity( strMethod ) ) {
+            if ( logger )
                 BOOST_LOG( *logger )
                     << " <<< " + pThis->getRelay().nfoGetSchemeUC() + "/" +
                            std::to_string( pThis->getRelay().serverIndex() ) + "/TX <<< " +
                            pThis->desc() + " <<< " +
                            pThis->implPreformatTrafficJsonMessage( strResponse, false );
-            }
-            if ( isBatch ) {
-                nlohmann::json joAnswerPart = nlohmann::json::parse( strResponse );
-                jarrBatchAnswer.push_back( joAnswerPart );
-            } else
-                pThis.get_unconst()->sendMessage( skutils::tools::trim_copy( strResponse ) );
+            if ( isBatch )
+                appendToBatch( strBatchAnswer, strResponse );
+            else
+                pThis.get_unconst()->sendMessage( strResponse );
             uint64_t lfExecutionDuration =
                 chrono::duration_cast< chrono::seconds >( chrono::system_clock::now() - beginTime )
                     .count();  // in seconds
@@ -681,11 +656,9 @@ void SkaleWsPeer::onMessage( const std::string& msg, skutils::ws::opcv eOpCode )
                 pSO->logPerformanceWarning( lfExecutionDuration, -1,
                     pThis->getRelay().nfoGetSchemeUC().c_str(), pThis->getRelay().serverIndex(),
                     pThis->getRelay().esm_, pThis->getOrigin().c_str(), strMethod.c_str(), joID );
-        }  // for( const nlohmann::json & joRequest : jarrRequest )
-        if ( isBatch ) {
-            std::string strResponse = jarrBatchAnswer.dump();
-            pThis.get_unconst()->sendMessage( skutils::tools::trim_copy( strResponse ) );
         }
+        if ( isBatch )
+            pThis.get_unconst()->sendMessage( strBatchAnswer += ']' );
     };  // WS-processing-lambda
     skutils::dispatch::async( pThis->m_strPeerQueueID, fnAsyncMessageHandler );
 }
@@ -764,61 +737,22 @@ void SkaleWsPeer::uninstallAllWatches() {
 }
 
 
-bool SkaleWsPeer::handleWebSocketSpecificRequest(
-    e_server_mode_t esm, const nlohmann::json& joRequest, std::string& strResponse ) {
-    strResponse.clear();
+bool SkaleWsPeer::handleWebSocketSpecificRequest( e_server_mode_t esm, const string& strMethod,
+    const boost::json::object& joRequest, std::string& strResponse ) {
+    const ws_rpc_map_t::const_iterator itFind = g_ws_rpc_map.find( strMethod );
+    if ( itFind == g_ws_rpc_map.end() )
+        return pso()->handleProtocolSpecificRequest(
+            getRemoteIp(), esm, strMethod, joRequest, nullptr, strResponse );
+
+    // subscriptions work on nlohmann::json
+    const nlohmann::json joRequestOfSubscription =
+        nlohmann::json::parse( boost::json::serialize( joRequest ) );
     nlohmann::json joResponse = nlohmann::json::object();
     joResponse["jsonrpc"] = "2.0";
-    if ( joRequest.count( "id" ) > 0 )
-        joResponse["id"] = joRequest["id"];
+    joResponse["id"] = joRequestOfSubscription["id"];
     joResponse["result"] = nullptr;
-
-    rapidjson::Document joRequestRapidjson;
-    joRequestRapidjson.SetObject();
-    std::string strRequest = joRequest.dump();
-    joRequestRapidjson.Parse( strRequest.data() );
-
-    rapidjson::Document joResponseRapidjson;
-    joResponseRapidjson.SetObject();
-    std::string strResponseCopy = joResponse.dump();
-    joResponseRapidjson.Parse( strResponseCopy.data() );
-
-    if ( handleWebSocketSpecificRequest( esm, joRequest, joResponse ) ) {
-        strResponse = joResponse.dump();
-        return true;
-    }
-
-    bool isSkipProtocolSpecfic = false;
-    std::string strMethod = joRequest["method"].get< std::string >();
-
-    if ( esm == e_server_mode_t::esm_informational && strMethod == "eth_getBalance" )
-        isSkipProtocolSpecfic = true;
-
-    if ( ( !isSkipProtocolSpecfic ) && pso()->handleProtocolSpecificRequest( getRemoteIp(),
-                                           joRequestRapidjson, joResponseRapidjson ) ) {
-        rapidjson::StringBuffer buffer;
-        rapidjson::Writer< rapidjson::StringBuffer > writer( buffer );
-        joResponseRapidjson.Accept( writer );
-        strResponse = buffer.GetString();
-
-        return true;
-    }
-
-    return false;
-}
-
-bool SkaleWsPeer::handleWebSocketSpecificRequest(
-    e_server_mode_t esm, const nlohmann::json& joRequest, nlohmann::json& joResponse ) {
-    if ( esm == e_server_mode_t::esm_informational &&
-         pso()->handleInformationalRequest( joRequest, joResponse ) ) {
-        return true;
-    }
-    std::string strMethod = joRequest["method"].get< std::string >();
-    ws_rpc_map_t::const_iterator itFind = g_ws_rpc_map.find( strMethod );
-    if ( itFind == g_ws_rpc_map.end() ) {
-        return false;
-    }
-    ( ( *this ).*( itFind->second ) )( esm, joRequest, joResponse );
+    ( ( *this ).*( itFind->second ) )( esm, joRequestOfSubscription, joResponse );
+    strResponse = joResponse.dump();
     return true;
 }
 
@@ -1362,23 +1296,7 @@ void SkaleWsPeer::eth_unsubscribe(
 }
 
 string SkaleWsPeer::implPreformatTrafficJsonMessage( const string& strJSON, bool isRequest ) const {
-    try {
-        json jo = json::parse( strJSON );
-        return implPreformatTrafficJsonMessage( jo, isRequest );
-    } catch ( ... ) {
-    }
-    return isRequest ? "bad JSON request" : "bad JSON response " + strJSON;
-}
-
-string SkaleWsPeer::implPreformatTrafficJsonMessage( const json& jo, bool isRequest ) const {
-    const SkaleServerOverride* pSO = pso();
-    if ( pSO )
-        return pSO->implPreformatTrafficJsonMessage( jo, isRequest );
-    json jo2 = jo;
-    SkaleServerOverride::stat_transformJsonForLogOutput( jo2, isRequest,
-        SkaleServerOverride::g_nMaxStringValueLengthForJsonLogs,
-        SkaleServerOverride::g_nMaxStringValueLengthForTransactionParams );
-    return jo2.dump();
+    return SkaleServerOverride::implPreformatTrafficJsonMessage( strJSON, isRequest );
 }
 
 
@@ -1659,7 +1577,7 @@ jsonrpc::IClientConnectionHandler* SkaleServerOverride::GetHandler( const string
 
 void SkaleServerOverride::logPerformanceWarning( double lfExecutionDuration, int ipVer,
     const char* strProtocol, int nServerIndex, e_server_mode_t esm, const char* strOrigin,
-    const char* strMethod, json joID ) {
+    const char* strMethod, const boost::json::value& joID ) {
     stringstream ssProtocol;
     strProtocol = ( strProtocol && strProtocol[0] ) ? strProtocol : "Unknown network protocol";
     ssProtocol << strProtocol;
@@ -1670,7 +1588,7 @@ void SkaleServerOverride::logPerformanceWarning( double lfExecutionDuration, int
     ssProtocol << "/" << esm2str( esm ) << ":";
     std::string strProtocolDescription = ssProtocol.str();
 
-    std::string strCallID = joID.dump();
+    std::string strCallID = boost::json::serialize( joID );
     BOOST_LOG( m_loggerWarning ) << strProtocolDescription + ": "
                                  << "Performance warning:"
                                  << " " << lfExecutionDuration << " seconds execution time for "
@@ -1739,30 +1657,6 @@ void SkaleServerOverride::logTraceServerTraffic( bool isRX, dev::Logger logger, 
                         << strDirect << strPayload;
 }
 
-void SkaleServerOverride::logTraceServerTrafficEthGetLogs( bool isRX, int ipVer,
-    const std::string& origin, const std::string& dstAddress, uint16_t dstPort,
-    const std::string& methodName, const rapidjson::Document& payload, bool isRequest ) {
-    skutils::url u( origin );
-    string schemeUC = skutils::tools::to_upper( skutils::tools::trim_copy( u.scheme() ) );
-    int serverIndex = 0;
-    e_server_mode_t esm = implGuessProxygenRequestESM( dstAddress, dstPort );
-
-    std::unique_ptr< dev::Logger > logger;
-    if ( !methodName.empty() ) {
-        logger = getLoggerFromMethodTraceVerbosity( methodName );
-    }
-
-    if ( logger ) {
-        rapidjson::StringBuffer buffer;
-        rapidjson::Writer< rapidjson::StringBuffer > writer( buffer );
-        payload.Accept( writer );
-        string strPayload = buffer.GetString();
-        string strFormattedPayload = implPreformatTrafficJsonMessage( strPayload, isRequest );
-        logTraceServerTraffic( isRX, *logger, ipVer, schemeUC.c_str(), serverIndex, esm,
-            origin.c_str(), strFormattedPayload );
-    }
-}
-
 static void stat_check_port_availability_for_server_to_start_listen( int ipVer, const char* strAddr,
     int nPort, e_server_mode_t esm, const char* strProtocolName, int nServerIndex,
     SkaleServerOverride* pSO ) {
@@ -1807,42 +1701,15 @@ string hostname_to_ip( string hostname ) {
     return "";
 }
 
-skutils::result_of_http_request SkaleServerOverride::implHandleHttpRequest( const json& _joIn,
-    const string& _protocol, int _serverIndex, string _origin, int _ipVer, int _port,
-    e_server_mode_t _esm ) {
+skutils::result_of_http_request SkaleServerOverride::implHandleHttpRequest(
+    const boost::json::value& _joIn, const string& _protocol, int _serverIndex, string _origin,
+    int _ipVer, int _port, e_server_mode_t _esm ) {
     skutils::result_of_http_request rslt;
-    rslt.isBinary_ = false;
-    string strMethod;
-    json jarrRequest, joID = "-1";
-    bool isBatch = false;
-    try {
-        // fetch method name and id earlier
-        if ( _joIn.is_array() ) {
-            isBatch = true;
-            jarrRequest = _joIn;
-        } else {
-            jarrRequest = json::array();
-            jarrRequest.push_back( _joIn );
-        }
-        for ( const json& jsonRpcRequest : jarrRequest ) {
-            string methodName = skutils::tools::getFieldSafe< string >( jsonRpcRequest, "method" );
-            if ( methodName.empty() )
-                throw std::runtime_error( "Bad JSON RPC request, \"method\" name is missing" );
-
-            strMethod = methodName;
-            if ( jsonRpcRequest.count( "id" ) == 0 )
-                throw std::runtime_error( "Bad JSON RPC request, \"id\" name is missing" );
-            joID = jsonRpcRequest["id"];
-        }
-        if ( isBatch ) {
-            size_t cntInBatch = jarrRequest.size();
-            if ( cntInBatch > maxCountInBatchJsonRpcRequest_ )
-                throw std::runtime_error( "Bad JSON RPC request, too much requests in batch" );
-        }
-    } catch ( ... ) {
-        string e = "Bad JSON RPC request: " + _joIn.dump();
-        throw std::runtime_error( e );
-    }
+    const bool isBatch = _joIn.is_array();
+    const checked_calls_t checked = checkCalls( _joIn, maxCountInBatchJsonRpcRequest_ );
+    if ( !checked.isValid )
+        throw std::runtime_error( "Bad JSON RPC request: " + boost::json::serialize( _joIn ) );
+    string strMethod = checked.method;
 
     skutils::url url_unddos_origin( _origin );
     const string str_unddos_origin = url_unddos_origin.host();
@@ -1867,14 +1734,12 @@ skutils::result_of_http_request SkaleServerOverride::implHandleHttpRequest( cons
                                                                                        // per second
     case skutils::unddos::e_high_load_detection_result_t::ehldr_already_banned:  // still banned
     case skutils::unddos::e_high_load_detection_result_t::ehldr_bad_origin: {
-        if ( strMethod.empty() )
-            strMethod = isBatch ? "batch_json_rpc_request" : "unknown_json_rpc_method";
         string reason_part =
             ( ehldr == skutils::unddos::e_high_load_detection_result_t::ehldr_bad_origin ) ?
                 "bad origin" :
                 "high load";
-        string e = "Banned due to " + reason_part + " JSON RPC request: " + _joIn.dump();
-        throw std::runtime_error( e );
+        throw std::runtime_error( "Banned due to " + reason_part +
+                                  " JSON RPC request: " + boost::json::serialize( _joIn ) );
     }
 
     case skutils::unddos::e_high_load_detection_result_t::ehldr_no_error:
@@ -1882,12 +1747,10 @@ skutils::result_of_http_request SkaleServerOverride::implHandleHttpRequest( cons
         // no error
     } break;
     }
-    json jarrBatchAnswer;
+    string strBatchAnswer( "[" );
     std::unique_ptr< dev::Logger > logger;
-    if ( isBatch )
-        jarrBatchAnswer = json::array();
-    for ( const json& joRequest : jarrRequest ) {
-        string strBody = joRequest.dump();  // = req.body_;
+    for ( const boost::json::value& call : callsOf( _joIn ) ) {
+        const boost::json::object& joRequest = call.get_object();
         string strPerformanceQueueName =
             skutils::tools::format( "rpc/%s/%zu", _protocol.c_str(), _serverIndex );
         string strPerformanceActionName = skutils::tools::format(
@@ -1896,10 +1759,17 @@ skutils::result_of_http_request SkaleServerOverride::implHandleHttpRequest( cons
 
         auto beginTime = chrono::system_clock::now();
         SkaleServerConnectionsTrackHelper sscth( *this );
+        strMethod = skutils::json_rpc::method_of( call );
         if ( logger = getLoggerFromMethodTraceVerbosity( strMethod ) )
             logTraceServerTraffic( true, *logger, _ipVer, _protocol.c_str(), _serverIndex, _esm,
-                _origin.c_str(), implPreformatTrafficJsonMessage( strBody, true ) );
+                _origin.c_str(), implPreformatTrafficJsonMessage( call, true ) );
         std::string strResponse;
+        // a call of a batch that ends with an exception is answered with the id of the last call
+        auto fnAnswerError = [&]( const char* e ) {
+            logTraceServerTraffic( false, m_loggerError, _ipVer, _protocol.c_str(), _serverIndex,
+                _esm, _origin.c_str(), e );
+            strResponse = skutils::json_rpc::error_answer( *checked.id, -32000, e );
+        };
 
         try {
             if ( is_connection_limit_overflow() ) {
@@ -1907,81 +1777,42 @@ skutils::result_of_http_request SkaleServerOverride::implHandleHttpRequest( cons
                     _ipVer, _protocol.c_str(), _serverIndex, _port, _esm );
                 throw std::runtime_error( "server too busy" );
             }
-            strMethod = skutils::tools::getFieldSafe< string >( joRequest, "method" );
             if ( !handleAdminOriginFilter( strMethod, _origin ) ) {
                 throw std::runtime_error( "origin not allowed for call attempt" );
             }
             jsonrpc::IClientConnectionHandler* handler = GetHandler( "/" );
             if ( handler == nullptr )
                 throw std::runtime_error( "No client connection handler found" );
-            std::vector< uint8_t > buffer;
-            if ( handleRequestWithBinaryAnswer( _esm, joRequest, buffer ) ) {
+            if ( handleRequestWithBinaryAnswer( strMethod, joRequest, rslt.vecBytes_ ) ) {
                 rslt.isBinary_ = true;
-                rslt.vecBytes_ = buffer;
                 return rslt;
             }
-            if ( !handleHttpSpecificRequest( _origin, _esm, strBody, strResponse ) ) {
-                handler->HandleRequest( strBody.c_str(), strResponse );
-            }
-
-            json joResponse = json::parse( strResponse );
-            if ( !isBatch ) {
-                rslt.isBinary_ = false;
-                rslt.joOut_ = json::parse( strResponse );
-            }
+            if ( !handleProtocolSpecificRequest( _origin, _esm, strMethod, joRequest,
+                     boost::json::object(), strResponse ) )
+                handler->HandleRequest( boost::json::serialize( call ), strResponse );
+            if ( strResponse.empty() )
+                throw std::runtime_error( "No answer from JSON RPC handler" );
         } catch ( const std::exception& ex ) {
-            logTraceServerTraffic( false, m_loggerError, _ipVer, _protocol.c_str(), _serverIndex,
-                _esm, _origin.c_str(), ex.what() );
-            json joErrorResponse;
-            joErrorResponse["jsonrpc"] = "2.0";
-            joErrorResponse["id"] = joID;
-            json joErrorObj;
-            joErrorObj["code"] = -32000;
-            joErrorObj["message"] = string( ex.what() );
-            joErrorResponse["error"] = joErrorObj;
-            strResponse = joErrorResponse.dump();
-            if ( !isBatch ) {
-                rslt.isBinary_ = false;
-                rslt.joOut_ = joErrorResponse;
-            }
+            fnAnswerError( ex.what() );
         } catch ( ... ) {
-            const char* e = "unknown exception in SkaleServerOverride";
-            logTraceServerTraffic( false, m_loggerError, _ipVer, _protocol.c_str(), _serverIndex,
-                _esm, _origin.c_str(), e );
-            nlohmann::json joErrorResponse;
-            joErrorResponse["jsonrpc"] = "2.0";
-            joErrorResponse["id"] = joID;
-            json joErrorObj;
-            joErrorObj["code"] = -32000;
-            joErrorObj["message"] = string( e );
-            joErrorResponse["error"] = joErrorObj;
-            strResponse = joErrorResponse.dump();
-            if ( !isBatch ) {
-                rslt.isBinary_ = false;
-                rslt.joOut_ = joErrorResponse;
-            }
+            fnAnswerError( "unknown exception in SkaleServerOverride" );
         }
-        if ( logger = getLoggerFromMethodTraceVerbosity( strMethod ) )
+        if ( logger )
             logTraceServerTraffic( false, *logger, _ipVer, _protocol.c_str(), _serverIndex, _esm,
                 _origin.c_str(), implPreformatTrafficJsonMessage( strResponse, false ) );
-        if ( isBatch ) {
-            json joAnswerPart = json::parse( strResponse );
-            jarrBatchAnswer.push_back( joAnswerPart );
-        } else {
-            rslt.isBinary_ = false;
-            rslt.joOut_ = json::parse( strResponse );
-        }
+        if ( isBatch )
+            appendToBatch( strBatchAnswer, strResponse );
+        else
+            rslt.strOut_ = std::move( strResponse );
         uint64_t lfExecutionDuration =
             chrono::duration_cast< chrono::seconds >( chrono::system_clock::now() - beginTime )
                 .count();
         if ( lfExecutionDuration >= opts_.lfExecutionDurationMaxForPerformanceWarning_ )
             logPerformanceWarning( lfExecutionDuration, _ipVer, _protocol.c_str(), _serverIndex,
-                _esm, _origin.c_str(), strMethod.c_str(), joID );
+                _esm, _origin.c_str(), strMethod.c_str(), *checked.id );
     }
-    if ( isBatch ) {
-        rslt.isBinary_ = false;  // batch request can be only text/JSON
-        rslt.joOut_ = jarrBatchAnswer;
-    }
+    if ( isBatch )
+        rslt.strOut_ = std::move( strBatchAnswer += ']' );
     return rslt;
 }
 
@@ -2291,8 +2122,15 @@ bool SkaleServerOverride::implGuessProxygenRequestESM(
 }
 
 skutils::result_of_http_request SkaleServerOverride::handleProxygenHttpRequest(
-    const nlohmann::json& joIn, const string& origin, int ipVer, const string& dstAddress,
+    const boost::json::value& joIn, const string& origin, int ipVer, const string& dstAddress,
     uint16_t dstPort ) {
+    const std::string_view methodName = skutils::json_rpc::method_of( joIn );
+    if ( methodName == "eth_getLogs" || methodName == "eth_getFilterLogs" ) {
+        skutils::result_of_http_request rslt;
+        rslt.strOut_ = handleHttpEthGetLogsRequest(
+            joIn, string( methodName ), origin, ipVer, dstAddress, dstPort );
+        return rslt;
+    }
     if ( isShutdownMode() )
         throw std::runtime_error( "query was cancelled due to server shutdown mode" );
     skutils::url u( origin );
@@ -2313,77 +2151,50 @@ skutils::result_of_http_request SkaleServerOverride::handleProxygenHttpRequest(
     return rslt;
 }
 
-skutils::result_of_http_request_rapid SkaleServerOverride::handleProxygenHttpEthGetLogsRequest(
-    const rapidjson::Document& request, const string& origin, int ipVer, const string& dstAddress,
+string SkaleServerOverride::handleHttpEthGetLogsRequest( const boost::json::value& request,
+    const string& methodName, const string& origin, int ipVer, const string& dstAddress,
     uint16_t dstPort ) {
-    if ( isShutdownMode() )
-        throw std::runtime_error( "query was cancelled due to server shutdown mode" );
-
-    string methodName;
-    if ( request.HasMember( "method" ) && request["method"].IsString() ) {
-        methodName = request["method"].GetString();
-    }
-
-    logTraceServerTrafficEthGetLogs(
-        true, ipVer, origin, dstAddress, dstPort, methodName, request, true );
-
-    skutils::result_of_http_request_rapid result;
-    result.isBinary_ = false;
-    result.out_.SetObject();
-    rapidjson::Document::AllocatorType& allocator = result.out_.GetAllocator();
     const int internalErrorCode = -32603;
+    if ( isShutdownMode() )
+        return skutils::json_rpc::error_answer(
+            "0xBADF00D", -32000, "query was cancelled due to server shutdown mode" );
 
-    if ( request.HasMember( "id" ) ) {
-        rapidjson::Value idValue;
-        idValue.CopyFrom( request["id"], allocator );
-        result.out_.AddMember( "id", idValue, allocator );
-    }
+    const std::unique_ptr< dev::Logger > logger = getLoggerFromMethodTraceVerbosity( methodName );
+    auto fnTrace = [&]( bool isRX, const string& strPayload ) {
+        skutils::url u( origin );
+        const string schemeUC = skutils::tools::to_upper( skutils::tools::trim_copy( u.scheme() ) );
+        logTraceServerTraffic( isRX, *logger, ipVer, schemeUC.c_str(), 0,
+            implGuessProxygenRequestESM( dstAddress, dstPort ), origin.c_str(), strPayload );
+    };
+    if ( logger )
+        fnTrace( true, implPreformatTrafficJsonMessage( request, true ) );
 
-    result.out_.AddMember( "jsonrpc", "2.0", allocator );
-
+    const boost::json::object& joRequest = request.get_object();
+    boost::json::object joResponse( joRequest.storage() );
+    if ( const boost::json::value* id = skutils::json_rpc::id_of( request ) )
+        joResponse["id"] = *id;
+    joResponse["jsonrpc"] = "2.0";
+    auto fnSetError = [&joResponse]( int code, std::string_view message ) {
+        boost::json::object& joError = joResponse["error"].emplace_object();
+        joError["code"] = code;
+        joError["message"] = message;
+    };
     try {
-        rapidjson::Document response;
-        response.SetObject();
-
-        if ( methodName == "eth_getFilterLogs" ) {
-            eth_getFilterLogs( origin, request, response );
-        } else {
-            eth_getLogs( origin, request, response );
-        }
-
-        if ( response.HasMember( "result" ) ) {
-            rapidjson::Value resultValue;
-            resultValue.CopyFrom( response["result"], allocator );
-            result.out_.AddMember( "result", resultValue, allocator );
-        } else if ( response.HasMember( "error" ) ) {
-            rapidjson::Value errorValue;
-            errorValue.CopyFrom( response["error"], allocator );
-            result.out_.AddMember( "error", errorValue, allocator );
-        }
+        const fn_jsonrpc_call_t& fn =
+            methodName == "eth_getFilterLogs" ? opts_.fn_eth_getFilterLogs_ : opts_.fn_eth_getLogs_;
+        fn( joRequest, joResponse );
     } catch ( const jsonrpc::JsonRpcException& ex ) {
-        SkaleServerOverride::addRapidJsonError( result.out_, ex.GetCode(), ex.GetMessage() );
+        fnSetError( ex.GetCode(), ex.GetMessage() );
     } catch ( const std::exception& ex ) {
-        SkaleServerOverride::addRapidJsonError( result.out_, internalErrorCode, ex.what() );
+        fnSetError( internalErrorCode, ex.what() );
     } catch ( ... ) {
-        SkaleServerOverride::addRapidJsonError(
-            result.out_, internalErrorCode, "unknown exception" );
+        fnSetError( internalErrorCode, "unknown exception" );
     }
 
-    logTraceServerTrafficEthGetLogs(
-        false, ipVer, origin, dstAddress, dstPort, methodName, result.out_, false );
-
-    return result;
-}
-
-void SkaleServerOverride::addRapidJsonError(
-    rapidjson::Document& target, int code, const std::string& message ) {
-    auto& a = target.GetAllocator();
-    rapidjson::Value error( rapidjson::kObjectType );
-    error.AddMember( "code", code, a );
-    rapidjson::Value msg;
-    msg.SetString( message.c_str(), message.size(), a );
-    error.AddMember( "message", msg, a );
-    target.AddMember( "error", error, a );
+    string strResponse = boost::json::serialize( joResponse );
+    if ( logger )
+        fnTrace( false, implPreformatTrafficJsonMessage( strResponse, false ) );
+    return strResponse;
 }
 
 bool SkaleServerOverride::StartListening() {
@@ -2391,22 +2202,14 @@ bool SkaleServerOverride::StartListening() {
          StartListening( e_server_mode_t::esm_informational ) ) {
         if ( skutils::http_pg::pg_accumulate_size() > 0 ) {
             skutils::http_pg::pg_on_request_handler_t fnHandler =
-                [this]( const nlohmann::json& request, const string& origin, int ipVer,
+                [this]( const boost::json::value& request, const string& origin, int ipVer,
                     const string& dstAddress,
                     uint16_t dstPort ) -> skutils::result_of_http_request {
                 return handleProxygenHttpRequest( request, origin, ipVer, dstAddress, dstPort );
             };
 
-            skutils::http_pg::pg_on_request_eth_getLogs_handler_t fnGetLogsHandler =
-                [this]( const rapidjson::Document& request, const string& origin, int ipVer,
-                    const string& dstAddress,
-                    uint16_t dstPort ) -> skutils::result_of_http_request_rapid {
-                return handleProxygenHttpEthGetLogsRequest(
-                    request, origin, ipVer, dstAddress, dstPort );
-            };
-
-            m_proxygenServer = skutils::http_pg::pg_accumulate_start(
-                fnHandler, fnGetLogsHandler, pg_threads_, pg_threads_limit_ );
+            m_proxygenServer =
+                skutils::http_pg::pg_accumulate_start( fnHandler, pg_threads_, pg_threads_limit_ );
             skutils::http_pg::pg_accumulate_clear();
             if ( !m_proxygenServer ) {
                 BOOST_LOG( m_loggerError ) << "Failed to start proxygen server";
@@ -2612,21 +2415,6 @@ nlohmann::json SkaleServerOverride::provideSkaleStats() {  // abstract from
     return joStats;
 }
 
-bool SkaleServerOverride::handleInformationalRequest( const json& joRequest, json& joResponse ) {
-    string strMethod = joRequest["method"].get< string >();
-    informational_rpc_map_t::const_iterator itFind = g_informational_rpc_map.find( strMethod );
-    if ( itFind == g_informational_rpc_map.end() ) {
-        return false;
-    }
-
-    ( ( *this ).*( itFind->second ) )( joRequest, joResponse );
-    return true;
-}
-
-const SkaleServerOverride::informational_rpc_map_t SkaleServerOverride::g_informational_rpc_map = {
-    { "eth_getBalance", &SkaleServerOverride::informational_eth_getBalance },
-};
-
 static string stat_prefix_align( const string& strSrc, size_t n, char ch ) {
     string strDst = strSrc;
     while ( strDst.length() < n )
@@ -2643,7 +2431,8 @@ static string stat_encode_eth_call_data_chunck_address(
     return strDst;
 }
 
-void SkaleServerOverride::informational_eth_getBalance( const json& joRequest, json& joResponse ) {
+void SkaleServerOverride::informational_eth_getBalance(
+    const boost::json::object& joRequest, boost::json::object& joResponse ) {
     BOOST_LOG( m_loggerDebug ) << "Got call to informational version of eth_getBalance";
 
     auto pEthereum = ethereum();
@@ -2652,16 +2441,15 @@ void SkaleServerOverride::informational_eth_getBalance( const json& joRequest, j
     dev::eth::Client* pClient = dynamic_cast< dev::eth::Client* >( pEthereum );
     if ( !pClient )
         throw std::runtime_error( "internal error, no client interface found" );
-    const json& joParams = joRequest["params"];
-    if ( !joParams.is_array() )
+    const boost::json::value* joParams = joRequest.if_contains( "params" );
+    if ( !joParams || !joParams->is_array() )
         throw std::runtime_error( "\"params\" must be array for \"eth_getBalance\"" );
-    size_t cntParams = joParams.size();
-    if ( cntParams < 1 )
+    const boost::json::array& jarrParams = joParams->get_array();
+    if ( jarrParams.empty() )
         throw std::runtime_error( "\"params\" must be non-empty array for \"eth_getBalance\"" );
-    const json& joAddress = joParams[0];
-    if ( !joAddress.is_string() )
+    if ( !jarrParams[0].is_string() )
         throw std::runtime_error( "\"params[0]\" must be address string for \"eth_getBalance\"" );
-    string strAddress = joAddress.get< string >();
+    string strAddress( jarrParams[0].get_string().c_str() );
 
 
     try {
@@ -2673,12 +2461,9 @@ void SkaleServerOverride::informational_eth_getBalance( const json& joRequest, j
         // signature is "0x70a08231"
         string strCallData = "0x70a08231";
         strCallData += stat_encode_eth_call_data_chunck_address( strAddress );
-        json joCallArgs = json::object();
-        joCallArgs["data"] = strCallData;
-        joCallArgs["to"] = opts_.strEthErc20Address_;
-        string strCallArgs = joCallArgs.dump();
         Json::Value _jsonCallArgs;
-        Json::Reader().parse( strCallArgs, _jsonCallArgs );
+        _jsonCallArgs["data"] = strCallData;
+        _jsonCallArgs["to"] = opts_.strEthErc20Address_;
 
         // TODO: We ignore block number in order to be compatible with Metamask (SKALE-430).
         // Remove this temporary fix.
@@ -2686,8 +2471,8 @@ void SkaleServerOverride::informational_eth_getBalance( const json& joRequest, j
 
 
 #ifdef HISTORIC_STATE
-        if ( cntParams > 1 ) {
-            blockNumber = joParams[1];
+        if ( jarrParams.size() > 1 ) {
+            blockNumber = jarrParams[1].as_string().c_str();
         };
         auto bNumber = dev::eth::jsToBlockNumber( blockNumber );
 #endif
@@ -2724,21 +2509,25 @@ void SkaleServerOverride::informational_eth_getBalance( const json& joRequest, j
     }
 }
 
-bool SkaleServerOverride::handleRequestWithBinaryAnswer(
-    e_server_mode_t /*esm*/, const json& joRequest, std::vector< uint8_t >& buffer ) {
+bool SkaleServerOverride::handleRequestWithBinaryAnswer( const string& strMethod,
+    const boost::json::object& joRequest, std::vector< uint8_t >& buffer ) {
     buffer.clear();
-    string strMethodName = skutils::tools::getFieldSafe< string >( joRequest, "method" );
-    if ( strMethodName == "skale_downloadSnapshotFragment" && opts_.fn_binary_snapshot_download_ ) {
-        const json& joParams = joRequest["params"];
-        if ( joParams.count( "isBinary" ) > 0 ) {
-            bool isBinary = joParams["isBinary"].get< bool >();
-            if ( isBinary ) {
-                buffer = opts_.fn_binary_snapshot_download_( joParams );
-                return true;
-            }
-        }
-    }
-    return false;
+    if ( strMethod != "skale_downloadSnapshotFragment" || !opts_.fn_binary_snapshot_download_ )
+        return false;
+    const boost::json::value* joParams = joRequest.if_contains( "params" );
+    const boost::json::value* isBinary =
+        joParams && joParams->is_object() ? joParams->get_object().if_contains( "isBinary" ) :
+                                            nullptr;
+    if ( !isBinary )
+        return false;
+    if ( !isBinary->is_bool() )
+        throw std::runtime_error( "\"isBinary\" must be boolean" );
+    if ( !isBinary->get_bool() )
+        return false;
+    // snapshot code works on nlohmann::json
+    buffer = opts_.fn_binary_snapshot_download_(
+        nlohmann::json::parse( boost::json::serialize( *joParams ) ) );
+    return true;
 }
 
 bool SkaleServerOverride::handleAdminOriginFilter(
@@ -2760,233 +2549,123 @@ bool SkaleServerOverride::handleAdminOriginFilter(
 
 
 bool SkaleServerOverride::handleProtocolSpecificRequest( const string& strOrigin,
-    const rapidjson::Document& joRequest, rapidjson::Document& joResponse ) {
-    string strMethod = joRequest["method"].GetString();
-    protocol_rpc_map_t::const_iterator itFind = g_protocol_rpc_map.find( strMethod );
-
-    if ( itFind == g_protocol_rpc_map.end() )
+    e_server_mode_t esm, const string& strMethod, const boost::json::object& joRequest,
+    boost::json::value defaultResult, string& strResponse ) {
+    const bool isInformational =
+        esm == e_server_mode_t::esm_informational && strMethod == "eth_getBalance";
+    const protocol_rpc_map_t::const_iterator itFind = g_protocol_rpc_map.find( strMethod );
+    if ( !isInformational && itFind == g_protocol_rpc_map.end() )
         return false;
 
+    boost::json::object joResponse( joRequest.storage() );
+    joResponse["jsonrpc"] = "2.0";
+    joResponse["id"] = joRequest.at( "id" );
+    joResponse["result"] = std::move( defaultResult );
 
-    auto beginTime = std::chrono::duration_cast< std::chrono::microseconds >(
-        chrono::system_clock::now().time_since_epoch() );
+    if ( isInformational ) {
+        informational_eth_getBalance( joRequest, joResponse );
+    } else {
+        auto beginTime = std::chrono::duration_cast< std::chrono::microseconds >(
+            chrono::system_clock::now().time_since_epoch() );
 
+        using dev::rpc::SkaleStats;
+        SkaleStats::countCall( strOrigin, strMethod );
 
-    using dev::rpc::SkaleStats;
-    SkaleStats::countCall( strOrigin, strMethod );
+        try {
+            ( opts_.*( itFind->second ) )( joRequest, joResponse );
+        } catch ( ... ) {
+            SkaleStats::countError( strOrigin, strMethod );
+            throw;
+        }
 
-    try {
-        ( this->*( itFind->second ) )( strOrigin, joRequest, joResponse );
-    } catch ( ... ) {
-        SkaleStats::countError( strOrigin, strMethod );
-        throw;
+        SkaleStats::countAnswer( strOrigin, strMethod, beginTime );
     }
 
-    SkaleStats::countAnswer( strOrigin, strMethod, beginTime );
-
+    strResponse = boost::json::serialize( joResponse );
     return true;
 }
 
 const SkaleServerOverride::protocol_rpc_map_t SkaleServerOverride::g_protocol_rpc_map = {
-    { "eth_sendRawTransaction", &SkaleServerOverride::eth_sendRawTransaction },
-    { "eth_getTransactionReceipt", &SkaleServerOverride::eth_getTransactionReceipt },
-    { "eth_call", &SkaleServerOverride::eth_call },
-    { "eth_getBalance", &SkaleServerOverride::eth_getBalance },
-    { "eth_getStorageAt", &SkaleServerOverride::eth_getStorageAt },
-    { "eth_getTransactionCount", &SkaleServerOverride::eth_getTransactionCount },
-    { "eth_getCode", &SkaleServerOverride::eth_getCode },
-    { "eth_getLogs", &SkaleServerOverride::eth_getLogs },
-    { "eth_getFilterLogs", &SkaleServerOverride::eth_getFilterLogs }
+    { "eth_sendRawTransaction", &opts_t::fn_eth_sendRawTransaction_ },
+    { "eth_getTransactionReceipt", &opts_t::fn_eth_getTransactionReceipt_ },
+    { "eth_call", &opts_t::fn_eth_call_ },
+    { "eth_getBalance", &opts_t::fn_eth_getBalance_ },
+    { "eth_getStorageAt", &opts_t::fn_eth_getStorageAt_ },
+    { "eth_getTransactionCount", &opts_t::fn_eth_getTransactionCount_ },
+    { "eth_getCode", &opts_t::fn_eth_getCode_ },
+    { "eth_getLogs", &opts_t::fn_eth_getLogs_ },
+    { "eth_getFilterLogs", &opts_t::fn_eth_getFilterLogs_ }
 };
 
-
-void SkaleServerOverride::eth_sendRawTransaction( const string& /*strOrigin*/,
-    const rapidjson::Document& joRequest, rapidjson::Document& joResponse ) {
-    opts_.fn_eth_sendRawTransaction_( joRequest, joResponse );
-}
-
-void SkaleServerOverride::eth_getTransactionReceipt( const string& /*strOrigin*/,
-    const rapidjson::Document& joRequest, rapidjson::Document& joResponse ) {
-    opts_.fn_eth_getTransactionReceipt_( joRequest, joResponse );
-}
-
-void SkaleServerOverride::eth_call( const string& /*strOrigin*/,
-    const rapidjson::Document& joRequest, rapidjson::Document& joResponse ) {
-    opts_.fn_eth_call_( joRequest, joResponse );
-}
-
-void SkaleServerOverride::eth_getBalance( const string& /*strOrigin*/,
-    const rapidjson::Document& joRequest, rapidjson::Document& joResponse ) {
-    opts_.fn_eth_getBalance_( joRequest, joResponse );
-}
-
-void SkaleServerOverride::eth_getStorageAt( const string& /*strOrigin*/,
-    const rapidjson::Document& joRequest, rapidjson::Document& joResponse ) {
-    opts_.fn_eth_getStorageAt_( joRequest, joResponse );
-}
-
-void SkaleServerOverride::eth_getTransactionCount( const string& /*strOrigin*/,
-    const rapidjson::Document& joRequest, rapidjson::Document& joResponse ) {
-    opts_.fn_eth_getTransactionCount_( joRequest, joResponse );
-}
-
-void SkaleServerOverride::eth_getCode( const string& /*strOrigin*/,
-    const rapidjson::Document& joRequest, rapidjson::Document& joResponse ) {
-    opts_.fn_eth_getCode_( joRequest, joResponse );
-}
-
-void SkaleServerOverride::eth_getLogs( const string& /*strOrigin*/,
-    const rapidjson::Document& joRequest, rapidjson::Document& joResponse ) {
-    opts_.fn_eth_getLogs_( joRequest, joResponse );
-}
-
-void SkaleServerOverride::eth_getFilterLogs( const string& /*strOrigin*/,
-    const rapidjson::Document& joRequest, rapidjson::Document& joResponse ) {
-    opts_.fn_eth_getFilterLogs_( joRequest, joResponse );
-}
-
-bool SkaleServerOverride::handleHttpSpecificRequest(
-    const string& strOrigin, e_server_mode_t esm, const string& strRequest, string& strResponse ) {
-    strResponse.clear();
-    rapidjson::Document joRequest;
-    joRequest.SetObject();
-    try {
-        joRequest.Parse( strRequest.data() );
-    } catch ( ... ) {
-        return false;
-    }
-    rapidjson::Document joResponse;
-    joResponse.SetObject();
-    joResponse.AddMember( "jsonrpc", "2.0", joResponse.GetAllocator() );
-    if ( joRequest.HasMember( "id" ) ) {
-        joResponse.AddMember( "id", rapidjson::Value(), joResponse.GetAllocator() );
-        joResponse["id"] = joRequest["id"];
-    }
-    rapidjson::Value d;
-    d.SetObject();
-    joResponse.AddMember( "result", d, joResponse.GetAllocator() );
-
-
-    rapidjson::StringBuffer bufferResponse;
-    rapidjson::Writer< rapidjson::StringBuffer > writerResponse( bufferResponse );
-    joResponse.Accept( writerResponse );
-    string strResponseCopy = bufferResponse.GetString();
-    json joResponseObj = json::parse( strResponseCopy );
-    json objRequest = json::parse( strRequest );
-    if ( handleHttpSpecificRequest( strOrigin, esm, objRequest, joResponseObj ) ) {
-        strResponse = joResponseObj.dump();
-        return true;
-    }
-    if ( !handleProtocolSpecificRequest( strOrigin, joRequest, joResponse ) ) {
-        return false;
-    } else {
-        rapidjson::StringBuffer buffer;
-        rapidjson::Writer< rapidjson::StringBuffer > writer( buffer );
-        joResponse.Accept( writer );
-        strResponse = buffer.GetString();
-    }
-    return true;
-}
-
-bool SkaleServerOverride::handleHttpSpecificRequest(
-    const string& strOrigin, e_server_mode_t esm, const json& joRequest, json& joResponse ) {
-    if ( esm == e_server_mode_t::esm_informational &&
-         handleInformationalRequest( joRequest, joResponse ) )
-        return true;
-    string strMethod = joRequest["method"].get< string >();
-    http_rpc_map_t::const_iterator itFind = g_http_rpc_map.find( strMethod );
-    if ( itFind == g_http_rpc_map.end() )
-        return false;
-    ( ( *this ).*( itFind->second ) )( strOrigin, esm, joRequest, joResponse );
-    return true;
-}
-
-const SkaleServerOverride::http_rpc_map_t SkaleServerOverride::g_http_rpc_map = {};
-
 string SkaleServerOverride::implPreformatTrafficJsonMessage(
-    const string& strJSON, bool isRequest ) const {
-    try {
-        json jo = json::parse( strJSON );
-        return implPreformatTrafficJsonMessage( jo, isRequest );
-    } catch ( ... ) {
-    }
-
-    return isRequest ? "bad JSON request" : "bad JSON response " + strJSON;
+    const string& strJSON, bool isRequest ) {
+    boost::system::error_code ec;
+    const boost::json::value jo = skutils::json_rpc::parse( strJSON, ec );
+    if ( ec )
+        return isRequest ? "bad JSON request" : "bad JSON response " + strJSON;
+    return implPreformatTrafficJsonMessage( jo, isRequest );
 }
 
 string SkaleServerOverride::implPreformatTrafficJsonMessage(
-    const json& jo, bool isRequest ) const {
-    json jo2 = jo;
+    const boost::json::value& jo, bool isRequest ) {
+    boost::json::value jo2 = jo;
     stat_transformJsonForLogOutput( jo2, isRequest, g_nMaxStringValueLengthForJsonLogs,
         g_nMaxStringValueLengthForTransactionParams );
-    return jo2.dump();
+    return boost::json::serialize( jo2 );
 }
 
 size_t SkaleServerOverride::g_nMaxStringValueLengthForJsonLogs = 200;
 size_t SkaleServerOverride::g_nMaxStringValueLengthForTransactionParams = 64;
 
-bool SkaleServerOverride::isValidRequestToTransformLogs( const nlohmann::json& _request ) {
-    return _request.count( "method" ) > 0 && _request["method"].is_string() &&
-           _request["method"].get< string >() == "eth_sendRawTransaction" &&
-           _request.count( "params" ) > 0 && _request["params"].is_array();
+bool SkaleServerOverride::isValidRequestToTransformLogs( const boost::json::object& _request ) {
+    const boost::json::value* method = _request.if_contains( "method" );
+    const boost::json::value* params = _request.if_contains( "params" );
+    return method && method->is_string() && method->get_string() == "eth_sendRawTransaction" &&
+           params && params->is_array();
 }
 
-void SkaleServerOverride::stat_transformJsonForLogOutput( json& jo, bool isRequest,
-    size_t nMaxStringValueLengthForJsonLogs, size_t nMaxStringValueLengthForTransactionParams,
-    size_t nCallIndent ) {
-    if ( ( nMaxStringValueLengthForJsonLogs == 0 ||
-             nMaxStringValueLengthForJsonLogs == string::npos ) &&
-         ( nMaxStringValueLengthForTransactionParams == 0 ||
-             nMaxStringValueLengthForTransactionParams == string::npos ) )
+void SkaleServerOverride::stat_transformJsonForLogOutput( boost::json::value& jo,
+    bool isRequest, size_t nMaxStringValueLengthForJsonLogs,
+    size_t nMaxStringValueLengthForTransactionParams, size_t nCallIndent ) {
+    const bool isLimitedForJsonLogs = nMaxStringValueLengthForJsonLogs != 0 &&
+                                      nMaxStringValueLengthForJsonLogs != string::npos;
+    const bool isLimitedForTransactionParams =
+        nMaxStringValueLengthForTransactionParams != 0 &&
+        nMaxStringValueLengthForTransactionParams != string::npos;
+    if ( !isLimitedForJsonLogs && !isLimitedForTransactionParams )
         return;
     if ( jo.is_string() ) {
-        string strValue = jo.get< string >();
-        if ( strValue.size() > nMaxStringValueLengthForJsonLogs ) {
-            jo = strValue.substr( 0, nMaxStringValueLengthForJsonLogs ) + "...";
-        }
+        shortenString( jo, nMaxStringValueLengthForJsonLogs );
         return;
     }
-    if ( jo.is_array() ) {
-        if ( nMaxStringValueLengthForJsonLogs == 0 ||
-             nMaxStringValueLengthForJsonLogs == string::npos ) {
+    if ( boost::json::array* jarr = jo.if_array() ) {
+        if ( !isLimitedForJsonLogs ) {
             ++nCallIndent;
-            size_t cnt = jo.size();
-            for ( size_t i = 0; i < cnt; ++i )
-                stat_transformJsonForLogOutput( jo.at( i ), isRequest,
+            for ( boost::json::value& joItem : *jarr )
+                stat_transformJsonForLogOutput( joItem, isRequest,
                     nMaxStringValueLengthForJsonLogs, nMaxStringValueLengthForTransactionParams,
                     nCallIndent );
         }
         return;
     }
-    if ( !jo.is_object() )
+    boost::json::object* joObject = jo.if_object();
+    if ( !joObject )
         return;
     ++nCallIndent;
     bool bSkipParams = false;
-    if ( ( !( nMaxStringValueLengthForTransactionParams == 0 ||
-              nMaxStringValueLengthForTransactionParams == string::npos ) ) &&
-         nCallIndent == 1 && isRequest && isValidRequestToTransformLogs( jo ) ) {
+    if ( isLimitedForTransactionParams && nCallIndent == 1 && isRequest &&
+         isValidRequestToTransformLogs( *joObject ) ) {
         bSkipParams = true;
-        json jarrNewParams = json::array();
-        for ( const auto& it : jo["params"].items() ) {
-            if ( it.value().is_string() ) {
-                string strValue = it.value().get< string >();
-                if ( strValue.size() > nMaxStringValueLengthForTransactionParams )
-                    jarrNewParams.push_back(
-                        strValue.substr( 0, nMaxStringValueLengthForTransactionParams ) + "..." );
-                else
-                    jarrNewParams.push_back( strValue );
-            } else
-                jarrNewParams.push_back( it.value() );
-        }
-        jo["params"] = jarrNewParams;
+        for ( boost::json::value& joParam : joObject->at( "params" ).get_array() )
+            shortenString( joParam, nMaxStringValueLengthForTransactionParams );
     }
-    if ( nMaxStringValueLengthForJsonLogs != 0 &&
-         nMaxStringValueLengthForJsonLogs != string::npos ) {
-        for ( const auto& it : jo.items() ) {
-            if ( bSkipParams && it.key() == "params" )
+    if ( isLimitedForJsonLogs ) {
+        for ( boost::json::key_value_pair& member : *joObject ) {
+            if ( bSkipParams && member.key() == "params" )
                 continue;
-            stat_transformJsonForLogOutput( it.value(), isRequest, nMaxStringValueLengthForJsonLogs,
-                nMaxStringValueLengthForTransactionParams, nCallIndent );
+            stat_transformJsonForLogOutput( member.value(), isRequest,
+                nMaxStringValueLengthForJsonLogs, nMaxStringValueLengthForTransactionParams,
+                nCallIndent );
         }
     }
 }

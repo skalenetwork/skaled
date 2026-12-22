@@ -1,4 +1,5 @@
 #include "test_skutils_helper.h"
+#include <boost/json.hpp>
 #include <boost/test/unit_test.hpp>
 #include <mutex>
 
@@ -607,10 +608,11 @@ test_server_proxygen::test_server_proxygen( const char* strBindAddr4, const char
     int /*nListenPortHTTPS6*/, int32_t threads, int32_t threads_limit )
     : test_server( "proxygen", nListenPortHTTP4 ) {
     skutils::http_pg::pg_on_request_handler_t fnHandler =
-        [this]( const nlohmann::json& joIn, const std::string& strOrigin, int ipVer,
+        [this]( const boost::json::value& joIn, const std::string& strOrigin, int ipVer,
             const std::string& strDstAddress, int nDstPort ) -> skutils::result_of_http_request {
         skutils::result_of_http_request rslt =
-            implHandleHttpRequest( joIn, strOrigin, ipVer, strDstAddress, nDstPort );
+            implHandleHttpRequest( nlohmann::json::parse( boost::json::serialize( joIn ) ),
+                strOrigin, ipVer, strDstAddress, nDstPort );
         return rslt;
     };
     //    auto& ssl_info = helper_ssl_info();
@@ -623,33 +625,7 @@ test_server_proxygen::test_server_proxygen( const char* strBindAddr4, const char
         //        "", "" }, { 6, strBindAddr6, nListenPortHTTPS6, ssl_info.strFilePathCert_.c_str(),
         //        ssl_info.strFilePathKey_.c_str(), "" },
     };
-    skutils::http_pg::pg_on_request_eth_getLogs_handler_t fnGetLogsHandler =
-        [this]( const rapidjson::Document& joIn, const std::string& strOrigin, int ipVer,
-            const std::string& strDstAddress,
-            int nDstPort ) -> skutils::result_of_http_request_rapid {
-        skutils::result_of_http_request_rapid result;
-        result.isBinary_ = false;
-        result.out_.SetObject();
-        rapidjson::Document::AllocatorType& allocator = result.out_.GetAllocator();
-
-        // Copy request ID if present
-        if ( joIn.HasMember( "id" ) ) {
-            rapidjson::Value idValue;
-            idValue.CopyFrom( joIn["id"], allocator );
-            result.out_.AddMember( "id", idValue, allocator );
-        }
-
-        // Add jsonrpc version
-        result.out_.AddMember( "jsonrpc", "2.0", allocator );
-
-        // Create empty logs result for test
-        rapidjson::Value logsArray( rapidjson::kArrayType );
-        result.out_.AddMember( "result", logsArray, allocator );
-
-        return result;
-    };
-    hProxygenServer_ =
-        skutils::http_pg::pg_start( fnHandler, fnGetLogsHandler, arr_pge, threads, threads_limit );
+    hProxygenServer_ = skutils::http_pg::pg_start( fnHandler, arr_pge, threads, threads_limit );
     std::this_thread::sleep_for( std::chrono::seconds( 1 ) );
 }
 
@@ -686,7 +662,7 @@ skutils::result_of_http_request test_server_proxygen::implHandleHttpRequest(
     test_log_p( "<<< PROXYGEN-TX-POST <<< " + strOrigin + " <<< " + joIn.dump() );
     skutils::result_of_http_request rslt;
     rslt.isBinary_ = false;
-    rslt.joOut_ = joIn;
+    rslt.strOut_ = joIn.dump();
     return rslt;
 }
 
