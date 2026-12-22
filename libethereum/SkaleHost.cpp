@@ -736,7 +736,7 @@ void SkaleHost::createBlock( const ConsensusExtFace::Transactions& _approvedTran
                     std::move( regularTxns ), _approvedTransactions.sizeCTX(),
                     _decryptedTransactions, leftOutTxns );
             } else {
-                auto ctxTxns = processCTXTransactions(
+                auto ctxTxns = legacyProcessCTXTransactions(
                     _approvedTransactions, latestInfo, _decryptedTransactions );
                 outTxns.insert( outTxns.begin(), ctxTxns.begin(), ctxTxns.end() );
             }
@@ -1149,7 +1149,7 @@ std::vector< Transaction > SkaleHost::processRegularTransactions(
 }
 
 #ifdef BITE
-std::vector< Transaction > SkaleHost::processCTXTransactions(
+std::vector< Transaction > SkaleHost::legacyProcessCTXTransactions(
     const ConsensusExtFace::Transactions& _approvedTransactions,
     [[maybe_unused]] const dev::eth::BlockHeader& latestInfo,
     DecryptedTransactions _decryptedTransactions ) {

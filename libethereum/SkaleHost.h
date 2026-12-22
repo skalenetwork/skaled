@@ -242,7 +242,10 @@ private:
 #endif
     );
 #ifdef BITE
-    std::vector< dev::eth::Transaction > processCTXTransactions(
+    // Before ProtocolHardeningV1Patch: all CTXs of the block, which must match the front of the
+    // pending CTX queue exactly. Replaced by selectCTXsToExecute once the patch is on. Kept to
+    // process earlier blocks the same way; do not change its behaviour.
+    std::vector< dev::eth::Transaction > legacyProcessCTXTransactions(
         const ConsensusExtFace::Transactions& _approvedTransactions,
         [[maybe_unused]] const dev::eth::BlockHeader& latestInfo,
         DecryptedTransactions _decryptedTransactions );
