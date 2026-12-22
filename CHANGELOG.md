@@ -15,6 +15,11 @@ All notable changes to this project will be documented in this file.
 - ML-DSA-44, ML-DSA-65 and ML-DSA-87 signature verification precompiled contracts
   (`verifyMLDSA44`, `verifyMLDSA65`, `verifyMLDSA87`), see `docs/features/mldsa-precompiles.md`
 
+### Fixed
+
+- Fix binary consensus stall on split votes at minimum quorum
+  ([skalenetwork/skale-consensus#1069](https://github.com/skalenetwork/skale-consensus/pull/1069))
+
 ## [5.3.1] - 2026-10-12 (beta)
 
 ### Added
