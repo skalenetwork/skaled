@@ -19,14 +19,14 @@
 
 #ifdef BITE
 
-#include <libethereum/patches/BlockTransactionIndexes.h>
+#include <libethereum/DecryptedTransactionsRekey.h>
 #include <test/tools/libtesteth/TestOutputHelper.h>
 #include <boost/test/unit_test.hpp>
 
 #include <memory>
 #include <vector>
 
-using namespace dev::eth::patches;
+using namespace dev::eth;
 
 namespace {
 
@@ -51,7 +51,7 @@ DecryptedTransactions decrypted(
 
 }  // namespace
 
-BOOST_FIXTURE_TEST_SUITE( BlockTransactionIndexesSuite, dev::test::TestOutputHelperFixture )
+BOOST_FIXTURE_TEST_SUITE( DecryptedTransactionsRekeySuite, dev::test::TestOutputHelperFixture )
 
 // every transaction kept: the maps are unchanged
 BOOST_AUTO_TEST_CASE( allKept ) {

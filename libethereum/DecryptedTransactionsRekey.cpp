@@ -19,7 +19,7 @@
 
 #ifdef BITE
 
-#include "BlockTransactionIndexes.h"
+#include "DecryptedTransactionsRekey.h"
 
 #include <libdevcore/Common.h>
 
@@ -27,7 +27,6 @@
 
 namespace dev {
 namespace eth {
-namespace patches {
 
 namespace {
 
@@ -55,7 +54,6 @@ DecryptedTransactions rekeyDecryptedTransactions(
         rekey( *_decrypted.regularTxsMap, _consensusIndexes ) );
 }
 
-}  // namespace patches
 }  // namespace eth
 }  // namespace dev
 

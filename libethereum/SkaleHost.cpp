@@ -51,8 +51,8 @@ using namespace std;
 #include <libethereum/ChainParams.h>
 #include <libethereum/Client.h>
 #include <libethereum/CommonNet.h>
+#include <libethereum/DecryptedTransactionsRekey.h>
 #include <libethereum/Executive.h>
-#include <libethereum/patches/BlockTransactionIndexes.h>
 #include <libethereum/patches/DecryptedTxFieldsPatch.h>
 
 #include <libweb3jsonrpc/JsonHelper.h>
@@ -1318,8 +1318,7 @@ DecryptedTransactions SkaleHost::assembleBlockTransactions( std::vector< Transac
     if ( consensusIndexes.size() == _sizeCTX + _regularTxns.size() )
         return _decryptedTransactions;  // every transaction kept: block index = consensus index
 
-    return dev::eth::patches::rekeyDecryptedTransactions(
-        _decryptedTransactions, consensusIndexes );
+    return rekeyDecryptedTransactions( _decryptedTransactions, consensusIndexes );
 }
 #endif
 

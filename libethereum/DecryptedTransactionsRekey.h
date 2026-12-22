@@ -28,7 +28,6 @@
 
 namespace dev {
 namespace eth {
-namespace patches {
 
 /// Consensus keys the decrypted maps by the index of each transaction in the consensus list.
 /// When skaled leaves some of them out of the list it imports, the indexes in that list differ.
@@ -38,7 +37,6 @@ namespace patches {
 DecryptedTransactions rekeyDecryptedTransactions(
     const DecryptedTransactions& _decrypted, const std::vector< size_t >& _consensusIndexes );
 
-}  // namespace patches
 }  // namespace eth
 }  // namespace dev
 
