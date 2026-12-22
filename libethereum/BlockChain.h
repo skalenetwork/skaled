@@ -576,11 +576,12 @@ private:
         if ( s.empty() )
             return _n;
 
+        T cached = [&] {
+            WriteGuard l( _x );
+            return _m.insert( std::make_pair( _h, T( RLP( s ) ) ) ).first->second;
+        }();
         noteUsed( _h, N );
-
-        WriteGuard l( _x );
-        auto ret = _m.insert( std::make_pair( _h, T( RLP( s ) ) ) );
-        return ret.first->second;
+        return cached;
     }
 
     template < class T, class K, unsigned N >
@@ -597,11 +598,12 @@ private:
         if ( s.empty() )
             return _n;
 
+        T cached = [&] {
+            WriteGuard l( _x );
+            return _m.insert( std::make_pair( _h, T( RLP( s ) ) ) ).first->second;
+        }();
         noteUsed( _h, N );
-
-        WriteGuard l( _x );
-        auto ret = _m.insert( std::make_pair( _h, T( RLP( s ) ) ) );
-        return ret.first->second;
+        return cached;
     }
 
 
@@ -652,6 +654,9 @@ private:
     mutable Mutex x_cacheUsage;
     mutable std::deque< std::unordered_set< CacheID > > m_cacheUsage;
     mutable std::unordered_set< CacheID > m_inUse;
+    bytes cacheBlock( h256 const& _hash, std::string const& _data ) const;
+    /// Call once the entry is in its cache: noted earlier, it can be evicted before it is
+    /// inserted and is then never evicted again
     void noteUsed( h256 const& _h, unsigned _extra = ( unsigned ) -1 ) const;
     void noteUsed( uint64_t const& _h, unsigned _extra = ( unsigned ) -1 ) const {
         ( void ) _h;

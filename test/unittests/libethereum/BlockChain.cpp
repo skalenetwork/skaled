@@ -29,10 +29,41 @@
 #include <test/tools/libtesteth/BlockChainHelper.h>
 #include <test/tools/libtesteth/TestHelper.h>
 
+#include <atomic>
+#include <thread>
+
 using namespace std;
 using namespace dev;
 using namespace dev::eth;
 using namespace dev::test;
+
+extern unsigned c_maxCacheSize;
+extern unsigned c_minCacheSize;
+
+namespace {
+
+class CacheLimits {
+public:
+    CacheLimits( unsigned _min, unsigned _max ) {
+        c_minCacheSize = _min;
+        c_maxCacheSize = _max;
+    }
+    ~CacheLimits() {
+        c_minCacheSize = m_min;
+        c_maxCacheSize = m_max;
+    }
+
+private:
+    unsigned const m_min = c_minCacheSize;
+    unsigned const m_max = c_maxCacheSize;
+};
+
+unsigned cachedBytes( BlockChain const& _bc ) {
+    BlockChain::Statistics const stat = _bc.usage( true );
+    return stat.memTotal() - stat.memBlockHashes;
+}
+
+}  // namespace
 namespace utf = boost::unit_test;
 
 BOOST_FIXTURE_TEST_SUITE( BlockChainFrontierSuite, FrontierNoProofTestFixture )
@@ -295,6 +326,53 @@ BOOST_AUTO_TEST_CASE( updateStats ) {
 
     // memchache size 33554432 - 3500 blocks before cache to be cleared
     bcRef.garbageCollect( true );
+}
+
+BOOST_AUTO_TEST_CASE( garbageCollectEndsWhenNothingIsLeftToEvict, *boost::unit_test::timeout( 60 ) ) {
+    TestBlockChain bc( TestBlockChain::defaultGenesisBlock() );
+    BlockChain& bcRef = bc.interfaceUnsafe();
+    CacheLimits limits( 0, 1 );
+
+    // the details of the genesis block are cached without being tracked for eviction
+    BOOST_REQUIRE_GT( cachedBytes( bcRef ), 0 );
+    bcRef.garbageCollect( true );
+    BOOST_CHECK_GT( cachedBytes( bcRef ), 0 );
+}
+
+BOOST_AUTO_TEST_CASE( cacheFilledDuringGarbageCollectionStaysEvictable ) {
+    TestBlockChain bc( TestBlockChain::defaultGenesisBlock() );
+    BlockChain& bcRef = bc.interfaceUnsafe();
+    u256 nonce = 1;
+    TestBlock block;
+    block.addTransaction( TestTransaction::defaultTransaction( nonce ) );
+    block.mine( bc );
+    bc.addBlock( block );
+    h256 const hash = block.blockHeader().hash();
+
+    CacheLimits limits( 0, 1 );
+    bcRef.garbageCollect( true );
+    unsigned const notEvictable = cachedBytes( bcRef );
+
+    std::atomic_bool stop{ false };
+    std::atomic_bool allFound{ true };
+    std::vector< std::thread > readers;
+    for ( unsigned i = 0; i < 8; ++i )
+        readers.emplace_back( [&] {
+            while ( !stop )
+                if ( bcRef.block( hash ).empty() || bcRef.headerData( hash ).empty() ||
+                     !bcRef.details( hash ) || bcRef.receipts( hash ).receipts.size() != 1 )
+                    allFound = false;
+        } );
+    for ( unsigned i = 0; i < 20000; ++i )
+        bcRef.garbageCollect( true );
+    stop = true;
+    for ( std::thread& reader : readers )
+        reader.join();
+    BOOST_CHECK( allFound );
+
+    BOOST_REQUIRE_GT( cachedBytes( bcRef ), notEvictable );
+    bcRef.garbageCollect( true );
+    BOOST_CHECK_EQUAL( cachedBytes( bcRef ), notEvictable );
 }
 
 BOOST_AUTO_TEST_CASE(

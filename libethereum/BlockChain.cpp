@@ -1389,8 +1389,11 @@ void BlockChain::garbageCollect( bool _force ) {
 
     m_lastCollection = chrono::system_clock::now();
 
-    // We subtract memory that blockhashes occupy because it is treated separately
-    while ( m_lastStats.memTotal() - m_lastStats.memBlockHashes >= c_maxCacheSize ) {
+    // We subtract memory that blockhashes occupy because it is treated separately.
+    // One round per generation evicts everything that can be evicted.
+    for ( unsigned round = 0; round < c_collectionQueueSize &&
+                              m_lastStats.memTotal() - m_lastStats.memBlockHashes >= c_maxCacheSize;
+          ++round ) {
         Guard l( x_cacheUsage );
         for ( CacheID const& id : m_cacheUsage.back() ) {
             m_inUse.erase( id );
@@ -1716,13 +1719,7 @@ bytes BlockChain::block( h256 const& _hash ) const {
         return bytes();
     }
 
-    noteUsed( _hash );
-
-    WriteGuard l( x_blocks );
-    m_blocks[_hash].resize( d.size() );
-    memcpy( m_blocks[_hash].data(), d.data(), d.size() );
-
-    return m_blocks[_hash];
+    return cacheBlock( _hash, d );
 }
 
 bytes BlockChain::headerData( h256 const& _hash ) const {
@@ -1742,13 +1739,18 @@ bytes BlockChain::headerData( h256 const& _hash ) const {
         return bytes();
     }
 
+    bytes const blockBytes = cacheBlock( _hash, d );
+    return BlockHeader::extractHeader( &blockBytes ).data().toBytes();
+}
+
+bytes BlockChain::cacheBlock( h256 const& _hash, string const& _data ) const {
+    bytes blockBytes( _data.begin(), _data.end() );
+    {
+        WriteGuard l( x_blocks );
+        m_blocks[_hash] = blockBytes;
+    }
     noteUsed( _hash );
-
-    WriteGuard l( x_blocks );
-    m_blocks[_hash].resize( d.size() );
-    memcpy( m_blocks[_hash].data(), d.data(), d.size() );
-
-    return BlockHeader::extractHeader( &m_blocks[_hash] ).data().toBytes();
+    return blockBytes;
 }
 
 Block BlockChain::genesisBlock(
