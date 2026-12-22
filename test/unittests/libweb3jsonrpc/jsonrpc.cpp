@@ -52,6 +52,7 @@
 #include <libweb3jsonrpc/AdminEth.h>
 
 #include <test/tools/libtesteth/BtrfsTestFixture.h>
+#include <test/tools/libtesteth/MlDsaTestHelper.h>
 
 #include <libweb3jsonrpc/JsonHelper.h>
 #include "SkaledFixture.h"
@@ -2002,6 +2003,32 @@ BOOST_AUTO_TEST_CASE( eth_estimateGas ) {
     BOOST_CHECK_EQUAL( response3, "0x1db20" );
 }
 
+// EIP-3860: no gas limit makes an oversized creation valid, so its estimate is an error, not 0
+BOOST_AUTO_TEST_CASE( eth_estimateGas_oversizedInitcode ) {
+    Json::Value config;
+    Json::Reader().parse( c_genesisConfigString, config );
+    config["skaleConfig"]["sChain"]["shanghaiForkPatchTimestamp"] = 1;
+    JsonRpcFixture fixture( Json::FastWriter().write( config ) );
+    // the fixture returns while the first block is being imported; Shanghai rules start once it
+    // is the parent of the pending block
+    for ( int i = 0; i < 100 && !ShanghaiForkPatch::isEnabledInWorkingBlock(); ++i )
+        std::this_thread::sleep_for( std::chrono::milliseconds( 100 ) );
+    BOOST_REQUIRE( ShanghaiForkPatch::isEnabledInWorkingBlock() );
+
+    size_t const maxInitcodeSize = 2 * 64 * 1024;
+    Json::Value create;
+    create["from"] = toJS( fixture.coinbase.address() );
+    create["data"] = "0x" + std::string( 2 * maxInitcodeSize, '0' );
+    // creation + 4 gas per zero byte + 2 gas per 32-byte word of initcode
+    BOOST_CHECK_EQUAL( fixture.rpcClient->eth_estimateGas( create ),
+        toJS( 53000 + 4 * maxInitcodeSize + 2 * ( maxInitcodeSize / 32 ) ) );
+
+    create["data"] = "0x" + std::string( 2 * ( maxInitcodeSize + 1 ), '0' );
+    BOOST_CHECK_EQUAL( fixture.estimateGasShouldFail( create ), "Max initcode size exceeded." );
+    BOOST_CHECK_THROW(
+        fixture.rpcClient->eth_createAccessList( create, "latest" ), jsonrpc::JsonRpcException );
+}
+
 BOOST_AUTO_TEST_CASE( eth_estimateGas_chainId ) {
     std::string _config = c_genesisConfigString;
     Json::Value ret;
@@ -2037,6 +2064,83 @@ BOOST_AUTO_TEST_CASE( eth_estimateGas_chainId ) {
             "0xc04eeb4c000000000000000000000000000000000000000000000000000000000000ffff" );
         BOOST_CHECK_EQUAL( ex.GetMessage(), "EVM revert instruction without description message" );
     }
+}
+
+BOOST_AUTO_TEST_CASE( eth_estimateGas_gasPriceIndependentUnderLondon ) {
+    std::string _config = c_genesisConfigString;
+    Json::Value ret;
+    Json::Reader().parse( _config, ret );
+
+    ret["skaleConfig"]["sChain"]["EIP1559TransactionsPatchTimestamp"] = 1;
+    ret["skaleConfig"]["sChain"]["LondonForkPatchTimestamp"] = 1;
+
+    Json::FastWriter fastWriter;
+    std::string config = fastWriter.write( ret );
+    JsonRpcFixture fixture( config );
+
+    dev::eth::simulateMining( *( fixture.client ), 20 );
+    string senderAddress = toJS( fixture.coinbase.address() );
+
+    // mine 2 blocks, so there is a post-London block before the latest one for historic calls
+    Json::Value txRefill;
+    txRefill["to"] = "0x5EdF1e852fdD1B0Bc47C0307EF755C76f4B9c251";
+    txRefill["from"] = senderAddress;
+    txRefill["gas"] = "100000";
+    txRefill["gasPrice"] = fixture.rpcClient->eth_gasPrice();
+    txRefill["value"] = 1000000;
+    for ( size_t i = 0; i < 2; ++i ) {
+        fixture.rpcClient->eth_sendTransaction( txRefill );
+        dev::eth::mineTransaction( *( fixture.client ), 1 );
+    }
+
+    BOOST_REQUIRE( LondonForkPatch::isEnabledInWorkingBlock() );
+    // gasPrice 0x0 and 0x1 below must both be under the base fee
+    Json::Value latestBlock = fixture.rpcClient->eth_getBlockByNumber( "latest", false );
+    BOOST_REQUIRE_GT( jsToU256( latestBlock["baseFeePerGas"].asString() ), u256( 1 ) );
+
+    // call testRequireOff(50000) on 0xD2001300000000000000000000000000000000D4,
+    // see the eth_estimateGas test above for the contract source
+    Json::Value call;
+    call["to"] = "0xD2001300000000000000000000000000000000D4";
+    call["data"] = "0xfdde8d66000000000000000000000000000000000000000000000000000000000000c350";
+
+    // a rejected eth_call returns "0x" instead of failing, so check the output of a call that
+    // must execute: contract creation whose init code returns 0x1234
+    Json::Value returningCall;
+    returningCall["data"] = "0x6112346000526002601ef3";
+    returningCall["gasPrice"] = "0x0";
+    BOOST_CHECK_EQUAL( fixture.rpcClient->eth_call( returningCall, "latest" ), "0x1234" );
+
+    Json::Value zeroPriceCall = call;
+    zeroPriceCall["gasPrice"] = "0x0";
+
+    string estimate = fixture.rpcClient->eth_estimateGas( call );  // gasPrice omitted
+    BOOST_REQUIRE_GT( jsToU256( estimate ), u256( 21000 ) );
+
+    for ( auto const& gasPrice : { "0x0", "0x1" } ) {
+        Json::Value pricedCall = call;
+        pricedCall["gasPrice"] = gasPrice;
+        BOOST_CHECK_EQUAL( fixture.rpcClient->eth_estimateGas( pricedCall ), estimate );
+    }
+
+    Json::Value zeroMaxFeeCall = call;
+    zeroMaxFeeCall["maxFeePerGas"] = "0x0";
+    BOOST_CHECK_EQUAL( fixture.rpcClient->eth_estimateGas( zeroMaxFeeCall ), estimate );
+
+    Json::Value accessList = fixture.rpcClient->eth_createAccessList( zeroPriceCall, "latest" );
+    BOOST_CHECK_EQUAL( accessList["gasUsed"].asString(), estimate );
+
+#ifdef HISTORIC_STATE
+    // historic eth_call and traceCall execute through AlethExecutive
+    BlockNumber historicBlock = fixture.client->number() - 1;
+    string historicResult;
+    BOOST_CHECK_NO_THROW(
+        historicResult = fixture.rpcClient->eth_call( returningCall, toJS( historicBlock ) ) );
+    BOOST_CHECK_EQUAL( historicResult, "0x1234" );
+    BOOST_CHECK_NO_THROW( fixture.client->traceCall( fixture.coinbase.address(), 0,
+        jsToAddress( call["to"].asString() ), jsToBytes( call["data"].asString() ), Invalid256, 0,
+        historicBlock, Json::Value( Json::objectValue ) ) );
+#endif
 }
 
 BOOST_AUTO_TEST_CASE( eth_sendRawTransaction_gasLimitExceeded ) {
@@ -4336,9 +4440,14 @@ BOOST_AUTO_TEST_CASE( doDbCompactionDebugCall ) {
     fixture.rpcClient->debug_doBlocksDbCompaction();
 }
 
+namespace {
+std::string mlDsaConfig( time_t _patchTimestamp );
+}  // namespace
+
 BOOST_AUTO_TEST_CASE( debugGetPatchTimestamps ) {
     Json::Value configJson;
-    Json::Reader().parse( c_genesisConfigString, configJson );
+    // Every patch gets a timestamp, and MlDsaPrecompilePatch then needs its bindings.
+    Json::Reader().parse( mlDsaConfig( 0 ), configJson );
 
     // indexed by enum int value
     std::vector< size_t > patchTimestamps;
@@ -5301,6 +5410,161 @@ BOOST_AUTO_TEST_CASE( getZeroBlock ) {
     Json::Value blockByHash = fixture.rpcClient->eth_getBlockByHash( blockHash, "false" );
     BOOST_REQUIRE( blockByHash["number"] == string( "0x0" ) );
     BOOST_REQUIRE( blockByHash["hash"] == blockHash );
+}
+
+namespace {
+struct MlDsaBinding {
+    std::string address;
+    std::string name;
+    dev::crypto::MlDsaParams params;
+    u256 baseGas;
+};
+const std::vector< MlDsaBinding > c_mlDsaBindings = {
+    { "0x0000000000000000000000000000000000001012", "verifyMLDSA44",
+        dev::crypto::MlDsaParams::MlDsa44, 6500 },
+    { "0x0000000000000000000000000000000000001013", "verifyMLDSA65",
+        dev::crypto::MlDsaParams::MlDsa65, 9000 },
+    { "0x0000000000000000000000000000000000001014", "verifyMLDSA87",
+        dev::crypto::MlDsaParams::MlDsa87, 13500 },
+};
+const std::string c_unboundAddress = "0x0000000000000000000000000000000000001015";
+
+// Runtime: STATICCALL( address = calldata[0:32], input = calldata[32:] ) and return
+// ( gas spent on the call, success, returndatasize, first 32 bytes of returndata )
+const std::string c_staticCallProbeCode =
+    "0x603680600b6000396000f3602036038060206000375a600060008360006000355afa5a906020529003600052"
+    "503d60405260006060523d600060603e60806000f3";
+
+std::string mlDsaConfig( time_t _patchTimestamp ) {
+    Json::Value ret;
+    Json::Reader().parse( c_genesisConfigString, ret );
+    for ( auto const& binding : c_mlDsaBindings ) {
+        ret["accounts"][binding.address]["precompiled"]["name"] = binding.name;
+        ret["accounts"][binding.address]["precompiled"]["startingBlock"] = "0x0";
+    }
+    ret["skaleConfig"]["sChain"]["berlinForkPatchTimestamp"] = 1;
+    if ( _patchTimestamp )
+        ret["skaleConfig"]["sChain"]["mlDsaPrecompilePatchTimestamp"] =
+            static_cast< Json::Int64 >( _patchTimestamp );
+    return Json::FastWriter().write( ret );
+}
+
+std::string deployStaticCallProbe( JsonRpcFixture& _fixture ) {
+    Json::Value create;
+    create["from"] = toJS( _fixture.coinbase.address() );
+    create["code"] = c_staticCallProbeCode;
+    create["gas"] = "200000";
+    std::string const txHash = _fixture.rpcClient->eth_sendTransaction( create );
+    dev::eth::mineTransaction( *( _fixture.client ), 1 );
+    return _fixture.rpcClient->eth_getTransactionReceipt( txHash )["contractAddress"].asString();
+}
+
+std::string probeStaticCall( JsonRpcFixture& _fixture, std::string const& _probe,
+    std::string const& _target, bytes const& _input, std::string const& _block = "latest" ) {
+    Json::Value call;
+    call["to"] = _probe;
+    call["data"] = toJS( h256( jsToAddress( _target ), h256::AlignRight ).asBytes() + _input );
+    return _fixture.rpcClient->eth_call( call, _block );
+}
+
+// eth_call returns no output for a transaction sent straight to any precompiled, so a direct
+// call is observed through the gas in its receipt.
+u256 directTransactionGas(
+    JsonRpcFixture& _fixture, std::string const& _target, bytes const& _input ) {
+    Json::Value tx;
+    tx["from"] = toJS( _fixture.coinbase.address() );
+    tx["to"] = _target;
+    tx["data"] = toJS( _input );
+    tx["gas"] = "500000";
+    std::string const txHash = _fixture.rpcClient->eth_sendTransaction( tx );
+    dev::eth::mineTransaction( *( _fixture.client ), 1 );
+    Json::Value const receipt = _fixture.rpcClient->eth_getTransactionReceipt( txHash );
+    BOOST_REQUIRE_EQUAL( receipt["status"], "0x1" );
+    return jsToU256( receipt["gasUsed"].asString() );
+}
+
+void checkMlDsaAnswers( JsonRpcFixture& _fixture, std::string const& _probe,
+    MlDsaBinding const& _binding, bytes const& _input, bool _valid ) {
+    size_t const headerSize = dev::crypto::mlDsaPublicKeySize( _binding.params ) +
+                              dev::crypto::mlDsaSignatureSize( _binding.params );
+    size_t const messageSize = _input.size() > headerSize ? _input.size() - headerSize : 0;
+    BOOST_REQUIRE_EQUAL( directTransactionGas( _fixture, _binding.address, _input ),
+        directTransactionGas( _fixture, c_unboundAddress, _input ) + _binding.baseGas +
+            6 * ( ( messageSize + 31 ) / 32 ) );
+
+    u256 const expected = _valid ? 1 : 0;
+    bytes const probeResult =
+        fromHex( probeStaticCall( _fixture, _probe, _binding.address, _input ) );
+    BOOST_REQUIRE_EQUAL( probeResult.size(), 128 );
+    auto word = [&]( size_t _index ) {
+        return u256( h256( bytesConstRef( &probeResult ).cropped( 32 * _index, 32 ) ) );
+    };
+    BOOST_REQUIRE_EQUAL( word( 1 ), 1 );
+    BOOST_REQUIRE_EQUAL( word( 2 ), 32 );
+    BOOST_REQUIRE_EQUAL( word( 3 ), expected );
+}
+
+void checkMlDsaLooksUnbound( JsonRpcFixture& _fixture, std::string const& _probe,
+    std::string const& _block = "latest" ) {
+    bytes const input( 4000, 0x5a );
+    std::string const unboundProbe =
+        probeStaticCall( _fixture, _probe, c_unboundAddress, input, _block );
+    for ( auto const& binding : c_mlDsaBindings )
+        BOOST_REQUIRE_EQUAL(
+            probeStaticCall( _fixture, _probe, binding.address, input, _block ), unboundProbe );
+}
+
+void checkMlDsaTransactionsLookUnbound( JsonRpcFixture& _fixture ) {
+    bytes const input( 4000, 0x5a );
+    u256 const unboundGas = directTransactionGas( _fixture, c_unboundAddress, input );
+    for ( auto const& binding : c_mlDsaBindings )
+        BOOST_REQUIRE_EQUAL( directTransactionGas( _fixture, binding.address, input ), unboundGas );
+}
+}  // namespace
+
+BOOST_AUTO_TEST_CASE( mlDsaPrecompiledWithoutPatch ) {
+    JsonRpcFixture fixture( mlDsaConfig( 0 ) );
+    dev::eth::simulateMining( *( fixture.client ), 20 );
+    std::string const probe = deployStaticCallProbe( fixture );
+    checkMlDsaLooksUnbound( fixture, probe );
+    checkMlDsaTransactionsLookUnbound( fixture );
+}
+
+BOOST_AUTO_TEST_CASE( mlDsaPrecompiledActivation ) {
+    time_t const activationTimestamp = time( nullptr ) + 30;
+    JsonRpcFixture fixture( mlDsaConfig( activationTimestamp ) );
+    dev::eth::simulateMining( *( fixture.client ), 20 );
+    std::string const probe = deployStaticCallProbe( fixture );
+    checkMlDsaLooksUnbound( fixture, probe );
+    checkMlDsaTransactionsLookUnbound( fixture );
+    BOOST_REQUIRE_LT( fixture.client->blockInfo( LatestBlock ).timestamp(), activationTimestamp );
+#ifdef HISTORIC_STATE
+    std::string const lastBlockBeforeActivation = toJS( fixture.client->number() );
+#endif
+
+    while ( time( nullptr ) < activationTimestamp )
+        sleep( 1 );
+    Json::Value transfer;
+    transfer["from"] = toJS( fixture.coinbase.address() );
+    transfer["to"] = toJS( fixture.account2.address() );
+    transfer["value"] = "1";
+    fixture.rpcClient->eth_sendTransaction( transfer );
+    dev::eth::mineTransaction( *( fixture.client ), 1 );
+    BOOST_REQUIRE_GE(
+        fixture.client->blockInfo( LatestBlock ).timestamp(), activationTimestamp );
+
+    for ( auto const& binding : c_mlDsaBindings ) {
+        bytes const valid = mlDsaWycheproofBaseline( binding.params ).precompiledInput();
+        checkMlDsaAnswers( fixture, probe, binding, valid, true );
+        bytes invalid = valid;
+        invalid.back() ^= 0x01;
+        checkMlDsaAnswers( fixture, probe, binding, invalid, false );
+        checkMlDsaAnswers( fixture, probe, binding, bytes( 100, 0 ), false );
+    }
+
+#ifdef HISTORIC_STATE
+    checkMlDsaLooksUnbound( fixture, probe, lastBlockBeforeActivation );
+#endif
 }
 
 BOOST_AUTO_TEST_CASE( getBlockRandom ) {

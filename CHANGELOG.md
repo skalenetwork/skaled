@@ -4,17 +4,20 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-Shanghai fork support.
+Shanghai fork support; ML-DSA signature verification precompiled contracts.
 
 ### Breaking Changes
 
 | Patch Name                    | Description                                                                                                                                                                                                            |
 | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MlDsaPrecompilePatch          | Enables the ML-DSA (FIPS 204) signature verification precompiled contracts at `0x1012`-`0x1014`.                                                                                                                       |
 | ShanghaiForkPatch             | Enables Shanghai rules: EIP-3651 warm COINBASE, EIP-3855 PUSH0, EIP-3860 initcode metering and a 131072-byte initcode limit (2 × SKALE's 64 KiB code size), and an EIP-4895 `withdrawalsRoot` header field.            |
 | SingleCommitSelfDestructPatch | With `SingleStateCommitPerBlockPatch`, an account destroyed by `SELFDESTRUCT` stops existing at the end of its transaction instead of the block, so later transactions of the block can re-create it or send it value. |
 
 ### Added
 
+- ML-DSA-44, ML-DSA-65 and ML-DSA-87 signature verification precompiled contracts
+  (`verifyMLDSA44`, `verifyMLDSA65`, `verifyMLDSA87`), see `docs/features/mldsa-precompiles.md`
 - Shanghai fork support: EIP-3651 warm COINBASE, EIP-3855 PUSH0, EIP-3860 initcode limit and
   metering, and EIP-4895 `withdrawalsRoot`/`withdrawals` in block headers and JSON-RPC. SKALE has
   no beacon chain, so the withdrawals list is always empty and blocks with any other
@@ -40,6 +43,31 @@ Shanghai fork support.
   re-created and destroyed again in one block loses the storage it wrote in that block. The total
   storage usage counter is not changed by the patch: as before, it drops when a destroyed
   contract's storage was written in the same block and stays when it was written earlier.
+
+## [5.3.1] - 2026-10-12 (beta)
+
+### Added
+
+- Consensus-managed debug pause/resume, suppressing stuck warnings and restarts while paused
+  ([#2520](https://github.com/skalenetwork/skaled/pull/2520), [skalenetwork/skale-consensus#1033](https://github.com/skalenetwork/skale-consensus/pull/1033), [skalenetwork/skale-consensus#1034](https://github.com/skalenetwork/skale-consensus/issues/1034))
+- Ubuntu 24.04 support for skaled and consensus, with updated CI and build dependencies
+  ([#2531](https://github.com/skalenetwork/skaled/pull/2531), [#2539](https://github.com/skalenetwork/skaled/pull/2539), [skalenetwork/skale-consensus#1038](https://github.com/skalenetwork/skale-consensus/pull/1038))
+
+### Changed
+
+- Lower missing-block/header logs from Warning to Debug
+  ([#2542](https://github.com/skalenetwork/skaled/pull/2542), [#2541](https://github.com/skalenetwork/skaled/issues/2541))
+- Centralize BTRFS test setup/teardown and improve unmount cleanup
+  ([#2504](https://github.com/skalenetwork/skaled/pull/2504), [#2503](https://github.com/skalenetwork/skaled/issues/2503))
+
+### Fixed
+
+- Redact SGX wallet URLs, IPs, and domains from consensus exception logs
+  ([#2540](https://github.com/skalenetwork/skaled/pull/2540), [skalenetwork/skale-consensus#1039](https://github.com/skalenetwork/skale-consensus/pull/1039))
+- Improve BITE decryption-share merging and finalization retries; fix a share-cache memory leak
+  ([#2547](https://github.com/skalenetwork/skaled/pull/2547), [skalenetwork/skale-consensus#1042](https://github.com/skalenetwork/skale-consensus/pull/1042))
+- Fix dependency builds: newer CMake compatibility, curl/libff dependencies, and Git archive races
+  ([#2531](https://github.com/skalenetwork/skaled/pull/2531), [#2532](https://github.com/skalenetwork/skaled/pull/2532), [#2535](https://github.com/skalenetwork/skaled/pull/2535), [#2539](https://github.com/skalenetwork/skaled/pull/2539))
 
 ## [5.3.0] - 2026-08-10 (beta)
 

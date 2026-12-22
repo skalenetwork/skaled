@@ -207,12 +207,8 @@ public:
         m_baseFeePerGas = _v;
         noteDirty();
     }
-    /// EIP-4895: true for non-genesis headers that have the Paris seal and are created while London
-    /// and Shanghai are active; they carry withdrawalsRoot right after baseFeePerGas.
+    /// EIP-4895: whether this header ends with withdrawalsRoot (always EmptyTrie on SKALE).
     bool hasWithdrawalsRoot() const;
-    /// SKALE has no beacon chain, so the withdrawals list is always empty and this is always
-    /// EmptyTrie. Only meaningful when hasWithdrawalsRoot() is true.
-    h256 const& withdrawalsRoot() const;
     template < class T >
     T seal( unsigned _offset = 0 ) const {
         T ret;

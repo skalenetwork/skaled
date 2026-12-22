@@ -97,8 +97,6 @@ struct EVMSchedule {
     unsigned suicideGas = 0;
     unsigned blockhashGas = 20;
     unsigned maxCodeSize = unsigned( -1 );
-    // EIP-3860: size limit and per-32-byte-word gas for initcode (contract-creation transaction
-    // data and CREATE/CREATE2 input). Unlimited and free until Shanghai.
     unsigned maxInitcodeSize = unsigned( -1 );
     unsigned initcodeWordGas = 0;
 

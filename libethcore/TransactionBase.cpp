@@ -693,9 +693,8 @@ int64_t TransactionBase::baseGasRequired(
         g += dataCost;
     }
 
-    // EIP-3860: contract creation also pays initcodeWordGas per 32-byte word of initcode.
-    // initcodeWordGas is 0 before Shanghai. The product cannot overflow: the word count is
-    // bounded by the size of data held in memory.
+    // EIP-3860: contract creation also pays initcodeWordGas (0 before Shanghai) per 32-byte word.
+    // The product cannot overflow: the word count is bounded by data held in memory.
     if ( _contractCreation ) {
         int64_t const initcodeCost = static_cast< int64_t >( ( _data.size() + 31 ) / 32 ) *
                                      static_cast< int64_t >( _es.initcodeWordGas );

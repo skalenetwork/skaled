@@ -204,6 +204,47 @@ DEFINE_EVM_PATCH( LondonForkPatch );
  * return a revert and CTX status is not set in TransactionBase constructor.
  */
 DEFINE_SIMPLE_PATCH( Bite2Patch );
+
+/*
+ * DecryptedTxFieldsPatch and DecryptedTxFieldsLegacyStartPatch work as a pair. They choose how
+ * decrypted fields are matched to the BITE transactions of a block. Two behaviours exist,
+ * both in libethereum/patches/DecryptedTxFieldsPatch.cpp:
+ *   - current: each transaction gets the fields stored under its own index in the block;
+ *   - legacy:  the matching used by releases 5.1.0 - 5.3.x, kept only so that blocks
+ *              executed by those releases re-execute to the same result.
+ *
+ * Which one a block uses depends on the timestamp of its parent block, where S is the
+ * DecryptedTxFieldsLegacyStartPatch timestamp and F the DecryptedTxFieldsPatch timestamp:
+ *
+ *   parent timestamp:   before S   |   from S, before F   |   from F
+ *   behaviour:          current    |        legacy        |   current
+ *
+ * DecryptedTxFieldsPatch (decryptedTxFieldsPatchTimestamp)
+ *   Purpose: end the legacy period. Set it to a future time once every node of the chain
+ *   runs a release that has this patch, like any other patch.
+ *   When not set: the legacy period does not end.
+ *   Version introduced: 5.3.1
+ */
+DEFINE_SIMPLE_PATCH( DecryptedTxFieldsPatch );
+
+/*
+ * DecryptedTxFieldsLegacyStartPatch (decryptedTxFieldsLegacyStartPatchTimestamp)
+ *   Purpose: say when the legacy period started on this chain, i.e. when the chain moved to
+ *   release 5.1.0 or later. It describes the past and is only needed to re-execute blocks
+ *   that are older than that. It must be a past timestamp and the same on every node.
+ *   When not set (0): the legacy period starts at the first block. This is what releases
+ *   without this patch do, and it is right for a chain that never ran a release before 5.1.0.
+ *   Note that 0 does NOT mean "disabled" here, unlike other patches.
+ *   Version introduced: 5.3.1
+ */
+class DecryptedTxFieldsLegacyStartPatch : public SchainPatch {
+public:
+    static SchainPatchEnum getEnum() { return SchainPatchEnum::DecryptedTxFieldsLegacyStartPatch; }
+    static bool isReachedWhen( time_t _committedBlockTimestamp ) {
+        time_t startTimestamp = chainParams.getPatchTimestamp( getEnum() );
+        return startTimestamp == 0 || _committedBlockTimestamp >= startTimestamp;
+    }
+};
 #endif  // BITE
 
 /*
@@ -236,19 +277,17 @@ DEFINE_SIMPLE_PATCH( ContractCreationReadOnlyPatch );
 DEFINE_SIMPLE_PATCH( ParisForkPatch );
 
 /*
- * Shanghai fork:
- * - EIP-3651: the block author (COINBASE) starts warm in every transaction's access set.
- * - EIP-3855: PUSH0 (also enabled on its own by PushZeroPatch).
- * - EIP-3860: initcode is metered (2 gas per 32-byte word) and capped at
- *   2 * maxCodeSize = 131072 bytes. The EIP says 2 * 24576 = 49152; SKALE keeps the EIP's 2x ratio
- *   against its own 64 KiB code size limit so contracts that were deployable stay deployable.
- * - EIP-4895: SKALE has no beacon chain, so the withdrawals list is always empty. Headers with the
- *   Paris seal carry withdrawalsRoot = EmptyTrie (Ethereum's 17-field layout); any other value is
- *   rejected. Withdrawal balances are never credited: that would be an unbacked mint.
- * - EIP-6049 only deprecates SELFDESTRUCT in documentation; it changes no behavior.
- * EVM rules follow the committed (parent) block timestamp, like other EVM patches; the header
- * field follows the block's own timestamp, like LondonForkPatch's baseFeePerGas, and needs the
- * Paris seal: a block with a pre-Paris parent keeps the London layout (see BlockHeader.cpp).
+ * Purpose: enable the ML-DSA (FIPS 204) verification precompileds at 0x1012-0x1014.
+ * When not enabled: calls to these addresses behave as calls to an unbound address.
+ */
+DEFINE_SIMPLE_PATCH( MlDsaPrecompilePatch );
+
+/*
+ * Shanghai fork: EIP-3651 warm COINBASE, EIP-3855 PUSH0, EIP-3860 initcode metering and limit
+ * (2 * maxCodeSize: 131072 bytes on SKALE, not 49152) and EIP-4895 withdrawalsRoot, which is
+ * always EmptyTrie because SKALE has no withdrawals. EVM rules follow the parent block's
+ * timestamp like other EVM patches; the header field follows the block's own timestamp and needs
+ * the Paris seal (see headerHasWithdrawalsRoot() in BlockHeader.cpp).
  */
 DEFINE_EVM_PATCH( ShanghaiForkPatch );
 

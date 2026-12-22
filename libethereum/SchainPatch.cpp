@@ -2,6 +2,10 @@
 
 #include <libethcore/ChainOperationParams.h>
 
+#ifdef BITE
+#include <libethereum/patches/DecryptedTxFieldsPatch.h>
+#endif
+
 #include <limits>
 
 using namespace dev::eth;
@@ -60,11 +64,17 @@ SchainPatchEnum getEnumForPatchName( const std::string& _patchName ) {
         return SchainPatchEnum::ContractCreationReadOnlyPatch;
     else if ( _patchName == "ParisForkPatch" )
         return SchainPatchEnum::ParisForkPatch;
+    else if ( _patchName == "MlDsaPrecompilePatch" )
+        return SchainPatchEnum::MlDsaPrecompilePatch;
     else if ( _patchName == "ShanghaiForkPatch" )
         return SchainPatchEnum::ShanghaiForkPatch;
 #ifdef BITE
     else if ( _patchName == "BITE2Patch" || _patchName == "Bite2Patch" )
         return SchainPatchEnum::Bite2Patch;
+    else if ( _patchName == "DecryptedTxFieldsPatch" )
+        return SchainPatchEnum::DecryptedTxFieldsPatch;
+    else if ( _patchName == "DecryptedTxFieldsLegacyStartPatch" )
+        return SchainPatchEnum::DecryptedTxFieldsLegacyStartPatch;
 #endif  // BITE
 #ifdef FAIR
     else if ( _patchName == "DisableSelfDestructPatch" )
@@ -126,11 +136,17 @@ std::string getPatchNameForEnum( SchainPatchEnum _enumValue ) {
         return "ContractCreationReadOnlyPatch";
     case SchainPatchEnum::ParisForkPatch:
         return "ParisForkPatch";
+    case SchainPatchEnum::MlDsaPrecompilePatch:
+        return "MlDsaPrecompilePatch";
     case SchainPatchEnum::ShanghaiForkPatch:
         return "ShanghaiForkPatch";
 #ifdef BITE
     case SchainPatchEnum::Bite2Patch:
         return "Bite2Patch";
+    case SchainPatchEnum::DecryptedTxFieldsPatch:
+        return "DecryptedTxFieldsPatch";
+    case SchainPatchEnum::DecryptedTxFieldsLegacyStartPatch:
+        return "DecryptedTxFieldsLegacyStartPatch";
 #endif  // BITE
 #ifdef FAIR
     case SchainPatchEnum::DisableSelfDestructPatch:
@@ -166,6 +182,9 @@ void SchainPatch::init( const dev::eth::ChainOperationParams& _cp ) {
         printInfo( getPatchNameForEnum( static_cast< SchainPatchEnum >( i ) ),
             _cp.getPatchTimestamp( static_cast< SchainPatchEnum >( i ) ) );
     }
+#ifdef BITE
+    dev::eth::patches::logDecryptedFieldsWindow( _cp );
+#endif
 }
 
 void SchainPatch::useLatestBlockTimestamp( time_t _timestamp ) {
@@ -236,9 +255,8 @@ EVMSchedule ShanghaiForkPatch::makeSchedule( const EVMSchedule& _base ) {
     // EIP-3651: COINBASE starts warm (takes effect where EIP-2929 access sets are in use)
     ret.warmCoinbase = true;
 
-    // EIP-3860: MAX_INITCODE_SIZE = 2 * MAX_CODE_SIZE, INITCODE_WORD_COST = 2.
-    // maxCodeSize is SKALE's 64 KiB (see EIP158Schedule), so the limit is 131072 bytes.
-    // Schedules without a code size limit keep initcode unlimited instead of overflowing.
+    // EIP-3860: MAX_INITCODE_SIZE = 2 * MAX_CODE_SIZE, INITCODE_WORD_COST = 2. Schedules without
+    // a code size limit keep initcode unlimited instead of overflowing.
     ret.maxInitcodeSize = ret.maxCodeSize <= std::numeric_limits< unsigned >::max() / 2 ?
                               2 * ret.maxCodeSize :
                               std::numeric_limits< unsigned >::max();

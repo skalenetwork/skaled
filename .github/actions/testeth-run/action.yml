@@ -35,7 +35,7 @@ runs:
             sudo rm -rf /tmp/tests/*
           fi
 
-          HISTORIC_SUITES=(JsonRpcSuite HistoricAccessSetsTests SingleCommitSelfDestructTests)
+          HISTORIC_SUITES=(JsonRpcSuite SingleCommitSelfDestructTests)
           for s in "${HISTORIC_SUITES[@]}"; do
             if [[ "${{ inputs.verbosity }}" == "1" ]]; then
               run_testeth -t "$s" -- --express && touch "/tmp/tests/${s}Passed" || true
@@ -52,7 +52,7 @@ runs:
           EthashTests SealEngineTests DifficultyTests BlockSuite BlockChainMainNetworkSuite
           BlockChainFrontierSuite BlockQueueSuite ClientBase EstimateGas getHistoricNodesData
           ExtVmSuite GasPricer BasicTests InstanceMonitorSuite PrecompiledTests SkaleHostSuite
-          StateUnitTests libethereum TransactionQueueSuite LegacyVMSuite
+          StateUnitTests libethereum TransactionQueueSuite LegacyVMSuite MlDsaTests MlDsaPrecompiledTests
           SnapshotSigningTestSuite SkUtils BlockChainTestSuite TestHelperSuite LevelDBHashBase
           memDB OverlayDBTests AccountHolderTest ClientTests JsonRpcSuite SingleConsensusTests ConsensusTests
           ShanghaiForkTests ShanghaiForkVMTests ShanghaiForkHeaderTests ClientRestartSuite

@@ -125,21 +125,15 @@ eoa_start = 300000
 paths = [
   "tests/shanghai",
 ]
-# The EIP-3860 tests deploy contracts from fresh test EOAs, so the config
-# template enables ConfigController's free contract deployment (storage slot
-# 0xc9, byte 1). They run with two support patches:
-#   * execution-specs-skale-max-initcode-size.patch: SKALE's initcode limit is
-#     2 x 64 KiB = 131072 bytes, not 49152;
+# The EIP-3860 tests deploy from fresh EOAs, so the config template enables
+# ConfigController's free contract deployment (slot 0xc9). Two support patches:
+#   * execution-specs-skale-max-initcode-size.patch: limit is 131072, not 49152;
 #   * execution-specs-skale-access-list-cap.patch: skaled accepts at most 16
-#     access list entries per transaction; the gas tests' 641-entry list only
-#     matters once EIP-7623 (Prague) adds a calldata floor, so it is dropped
-#     before Prague.
+#     access list entries, so the 641-entry list is dropped before Prague.
 #
-# EIP-4895: execute remote only sends transactions; the withdrawals in a test's
-# blocks are dropped and no RPC can inject them (SKALE has no beacon chain, so
-# its withdrawals list is always empty). Deselect the tests whose post-state
-# needs withdrawal balances credited, or storage keyed by the filler's block
-# NUMBER. The remaining withdrawal tests run their transactions and checks.
+# EIP-4895: execute remote cannot inject withdrawals and SKALE never has any,
+# so deselect the tests whose post-state needs withdrawal balances credited or
+# storage keyed by the filler's block NUMBER.
 extra_args = [
   "-k",
   "not (tx_after_withdrawals_block or test_use_value_in_contract or test_balance_within_block or test_multiple_withdrawals_same_address or test_many_withdrawals or test_self_destructing_account or test_newly_created_contract or test_no_evm_execution or four_withdrawals or test_large_amount)",
