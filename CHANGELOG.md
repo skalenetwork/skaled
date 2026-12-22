@@ -6,14 +6,21 @@ All notable changes to this project will be documented in this file.
 
 ### Breaking Changes
 
-| Patch Name           | Description                                                                                      |
-| -------------------- | ------------------------------------------------------------------------------------------------ |
-| MlDsaPrecompilePatch | Enables the ML-DSA (FIPS 204) signature verification precompiled contracts at `0x1012`-`0x1014`. |
+| Patch Name               | Description                                                                                      |
+| ------------------------ | ------------------------------------------------------------------------------------------------ |
+| MlDsaPrecompilePatch     | Enables the ML-DSA (FIPS 204) signature verification precompiled contracts at `0x1012`-`0x1014`. |
+| ProtocolHardeningV1Patch | Enables protocol hardening changes.                                                              |
 
 ### Added
 
 - ML-DSA-44, ML-DSA-65 and ML-DSA-87 signature verification precompiled contracts
   (`verifyMLDSA44`, `verifyMLDSA65`, `verifyMLDSA87`), see `docs/features/mldsa-precompiles.md`
+
+### Fixed
+
+- Protocol hardening changes, gated by `protocolHardeningV1PatchTimestamp`; no effect until
+  that timestamp is reached
+  ([skalenetwork/internal-support#1531](https://github.com/skalenetwork/internal-support/issues/1531))
 
 ## [5.3.1] - 2026-10-12 (beta)
 

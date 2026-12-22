@@ -91,6 +91,8 @@ std::unique_ptr< ConsensusInterface > DefaultConsensusFactory::create(
     patchTimeStamps["verifyBlsSyncPatchTimestamp"] =
         m_client.chainParams().getPatchTimestamp( SchainPatchEnum::VerifyBlsSyncPatch );
 #endif  // FAIR
+    patchTimeStamps["protocolHardeningV1PatchTimestamp"] =
+        m_client.chainParams().getPatchTimestamp( SchainPatchEnum::ProtocolHardeningV1Patch );
 #ifdef BITE
     patchTimeStamps["bite2PatchTimestamp"] =
         m_client.chainParams().getPatchTimestamp( SchainPatchEnum::Bite2Patch );
