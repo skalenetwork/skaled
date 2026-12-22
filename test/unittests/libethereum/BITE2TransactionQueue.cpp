@@ -232,6 +232,64 @@ BOOST_AUTO_TEST_CASE( clear ) {
     BOOST_REQUIRE_EQUAL( queue.pendingBITE2Transactions()->size(), 0 );
 }
 
+BOOST_AUTO_TEST_CASE( matchingPrefixOrigins ) {
+    BITE2TransactionQueue queue;
+    Secret sec = Secret( "0x45a915e4d060149eb4365960e6a7a45f334393093061116b197e3240065ff2d8" );
+
+    bytes ctxData;
+    ctxData.insert( ctxData.end(), std::begin( BITE2_FUNCTION_SELECTOR_AS_BYTE_ARRAY ),
+        std::end( BITE2_FUNCTION_SELECTOR_AS_BYTE_ARRAY ) );
+
+    auto makeCTX = [&]( u256 _nonce, unsigned _origin ) {
+        Transaction ctx( 0, 100, 21000, Address(), ctxData, _nonce, sec );
+        ctx.checkIfCTXAndSet( ctxData );
+        ctx.setCTXOrigin( h256( _origin ) );
+        return ctx;
+    };
+
+    // nothing pending: nothing matches
+    BOOST_REQUIRE( queue.getMatchingPrefixOrigins( {} ).empty() );
+    BOOST_REQUIRE( queue.getMatchingPrefixOrigins( { makeCTX( 0, 1 ) } ).empty() );
+
+    Transaction a = makeCTX( 0, 1 ), b = makeCTX( 1, 2 ), c = makeCTX( 2, 3 );
+    queue.addTemp( Transaction( a ) );
+    queue.addTemp( Transaction( b ) );
+    queue.addTemp( Transaction( c ) );
+    queue.commitTemp();
+
+    // the origins come from the queue, in order
+    BOOST_REQUIRE( queue.getMatchingPrefixOrigins( { a, b, c } ) ==
+                   std::vector< h256 >( { h256( 1 ), h256( 2 ), h256( 3 ) } ) );
+    BOOST_REQUIRE( queue.getMatchingPrefixOrigins( { a, b } ) ==
+                   std::vector< h256 >( { h256( 1 ), h256( 2 ) } ) );
+    BOOST_REQUIRE( queue.getMatchingPrefixOrigins( {} ).empty() );
+
+    // the front is skipped or the order differs: nothing matches
+    BOOST_REQUIRE( queue.getMatchingPrefixOrigins( { b } ).empty() );
+    BOOST_REQUIRE( queue.getMatchingPrefixOrigins( { b, a } ).empty() );
+
+    // matching stops at the first entry that differs
+    BOOST_REQUIRE(
+        queue.getMatchingPrefixOrigins( { a, c } ) == std::vector< h256 >( { h256( 1 ) } ) );
+    BOOST_REQUIRE(
+        queue.getMatchingPrefixOrigins( { a, a } ) == std::vector< h256 >( { h256( 1 ) } ) );
+
+    // an entry that is not pending, past the end of the queue
+    Transaction d = makeCTX( 3, 4 );
+    BOOST_REQUIRE( queue.getMatchingPrefixOrigins( { a, b, c, d } ) ==
+                   std::vector< h256 >( { h256( 1 ), h256( 2 ), h256( 3 ) } ) );
+
+    // same bytes, but not flagged as CTX
+    Transaction notFlagged( 0, 100, 21000, Address(), ctxData, 0, sec );
+    BOOST_REQUIRE( notFlagged.sha3() == a.sha3() );
+    BOOST_REQUIRE( !notFlagged.isCTX() );
+    BOOST_REQUIRE( queue.getMatchingPrefixOrigins( { notFlagged } ).empty() );
+
+    // the queue itself is not changed
+    BOOST_REQUIRE_EQUAL( queue.pendingBITE2Transactions()->size(), 3 );
+    BOOST_REQUIRE( queue.pendingBITE2Transactions()->at( 0 ) == a );
+}
+
 #endif
 
 BOOST_AUTO_TEST_SUITE_END()

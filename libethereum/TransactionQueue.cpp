@@ -785,6 +785,11 @@ TransactionQueue::validateNextExpectedBITE2CTXsAndGetOrigins(
     return m_bite2Queue.validateNextExpectedCTXsAndGetOrigins( _ctxs );
 }
 
+std::vector< dev::h256 > TransactionQueue::getMatchingBITE2CTXPrefixOrigins(
+    std::vector< Transaction > const& _ctxs ) const {
+    return m_bite2Queue.getMatchingPrefixOrigins( _ctxs );
+}
+
 void TransactionQueue::setBITE2QueueOnInit( std::deque< Transaction >&& _ctxQueue ) {
     return m_bite2Queue.setQueueOnInit( std::move( _ctxQueue ) );
 }

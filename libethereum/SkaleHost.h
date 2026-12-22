@@ -242,10 +242,31 @@ private:
 #endif
     );
 #ifdef BITE
-    std::vector< dev::eth::Transaction > processCTXTransactions(
+    // Before ProtocolHardeningV1Patch: all CTXs of the block, which must match the front of the
+    // pending CTX queue exactly. Replaced by selectCTXsToExecute once the patch is on. Kept to
+    // process earlier blocks the same way; do not change its behaviour.
+    std::vector< dev::eth::Transaction > legacyProcessCTXTransactions(
         const ConsensusExtFace::Transactions& _approvedTransactions,
         [[maybe_unused]] const dev::eth::BlockHeader& latestInfo,
         DecryptedTransactions _decryptedTransactions );
+
+    // ProtocolHardeningV1Patch: the CTXs of the block that match the front of the pending
+    // CTX queue, in order. The other entries of the CTX section are not executed; the hashes
+    // of the valid ones flagged as CTX are added to _dropFromRegularTxQueue.
+    std::vector< dev::eth::Transaction > selectCTXsToExecute(
+        const ConsensusExtFace::Transactions& _approvedTransactions,
+        const DecryptedTransactions& _decryptedTransactions,
+        dev::h256Hash& _dropFromRegularTxQueue );
+
+    // ProtocolHardeningV1Patch: puts _ctxs and the regular transactions that are not CTXs into
+    // _outTxns, in block order, and returns the decrypted maps keyed by the index in _outTxns.
+    // The hashes of the valid regular transactions left out are added to
+    // _dropFromRegularTxQueue.
+    DecryptedTransactions assembleBlockTransactions( std::vector< dev::eth::Transaction >& _outTxns,
+        std::vector< dev::eth::Transaction >&& _ctxs,
+        std::vector< dev::eth::Transaction >&& _regularTxns, size_t _sizeCTX,
+        const DecryptedTransactions& _decryptedTransactions,
+        dev::h256Hash& _dropFromRegularTxQueue );
 #endif
 
     list< dev::eth::Transaction > m_broadcastQueue;

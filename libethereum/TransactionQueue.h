@@ -191,6 +191,10 @@ public:
     std::optional< std::vector< dev::h256 > > validateNextExpectedBITE2CTXsAndGetOrigins(
         std::vector< Transaction > const& _ctxs ) const;
 
+    /// Origins of the longest prefix of CTXs that matches the next expected pending BITE2 CTXs.
+    std::vector< dev::h256 > getMatchingBITE2CTXPrefixOrigins(
+        std::vector< Transaction > const& _ctxs ) const;
+
     void clearTempBITE2Transactions();
 
     void setBITE2QueueOnInit( std::deque< Transaction >&& _ctxQueue );

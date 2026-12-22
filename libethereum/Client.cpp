@@ -361,7 +361,10 @@ void Client::init( WithExisting _forceAction, u256 _networkId ) {
 #endif
 
 #ifdef BITE
-    if ( SingleStateCommitPerBlockPatch::isEnabledInWorkingBlock() )
+    // the pending CTXs are saved with every block once Bite2Patch is on
+    // (BlockChain::insertBlockAndExtras), so they are loaded back under the same condition
+    if ( Bite2Patch::isEnabledInWorkingBlock() ||
+         SingleStateCommitPerBlockPatch::isEnabledInWorkingBlock() )
         m_tq.setBITE2QueueOnInit( bc().pendingCTXsList() );
 #endif
 
