@@ -2308,6 +2308,72 @@ def test_eip_3675(
     )
 
 
+def test_eip_1153_call_frames(
+    w3: Web3, deployer: LocalAccount, sol_dir: str, gas_limit: int = 3_000_000
+) -> EIPTestResult:
+    """EIP-1153: transient storage follows frame reverts, the storage owner and the transaction.
+
+    Each scenario runs as a transaction and again as eth_call at that transaction's block,
+    which an archive node serves from historic state.
+    """
+    logger.info("=== EIP-1153 transient storage call frame test ===")
+    eip = "1153-frames"
+    abi, bytecode = _load_artifact(sol_dir, "EIP1153Test")
+    contract, peer = (
+        w3.eth.contract(address=_deploy_contract(w3, deployer, abi, bytecode, gas_limit), abi=abi)
+        for _ in range(2)
+    )
+    functions = contract.functions
+    failed_call, own_value = 0, 1
+
+    def send(call) -> dict:
+        tx = call.build_transaction({"from": deployer.address, "gas": gas_limit})
+        receipt = _send_tx(w3, deployer, tx, poll_latency=0.5)
+        if receipt["status"] != 1:
+            raise RuntimeError(f"{call.fn_name} reverted, gas used {receipt['gasUsed']}")
+        return receipt
+
+    send(functions.store(5))
+    scenarios = [
+        ("value does not outlive its transaction", functions.observe(), [0]),
+        ("inner REVERT", functions.innerFailure(0), [failed_call, own_value]),
+        ("inner invalid opcode", functions.innerFailure(1), [failed_call, own_value]),
+        ("inner out of gas", functions.innerFailure(2), [failed_call, own_value]),
+        (
+            "parent reverts after its children stored",
+            functions.parentRevert(peer.address),
+            [failed_call, own_value, 0],
+        ),
+        ("DELEGATECALL then CALL to peer", functions.storageOwner(peer.address), [7, 0, 7, 9]),
+    ]
+    details = {"contract": contract.address, "peer": peer.address}
+    for name, call, expected in scenarios:
+        receipt = send(call)
+        events = contract.events.Observed().process_receipt(receipt, errors=DISCARD)
+        observed = {
+            "transaction": list(events[0]["args"]["values"]) if events else None,
+            "eth_call": list(
+                call.call({"from": deployer.address}, block_identifier=receipt["blockNumber"])
+            ),
+        }
+        details[name] = observed
+        for source, values in observed.items():
+            if values != expected:
+                return EIPTestResult(
+                    eip=eip,
+                    passed=False,
+                    message=f"{name}: {source} observed {values}, expected {expected}",
+                    details=details,
+                )
+
+    return EIPTestResult(
+        eip=eip,
+        passed=True,
+        message=f"{len(scenarios)} transient storage scenarios match in transactions and eth_call",
+        details=details,
+    )
+
+
 def _load_uniswap_v4_artifact(sol_dir: str, contract_name: str) -> tuple:
     """Load ABI and bytecode of a contract prebuilt in the @uniswap/v4-core package."""
     artifact_path = (
@@ -2585,6 +2651,7 @@ EIP_TEST_MAP = {
     "1559-block-hash-integrity": test_eip_1559_block_hash_integrity,
     "3675":                    test_eip_3675,
     "4399":                    test_eip_4399,
+    "1153-frames":             test_eip_1153_call_frames,
     "1153-uniswap-v4":         test_uniswap_v4_swap,
 }
 
@@ -2599,7 +2666,7 @@ ALL_EIPS = [
     "1559-fee-history", "1559-max-priority-fee", "1559-genesis-no-basefee",
     "1559-block-hash-integrity",
     "3675", "4399",
-    "1153-uniswap-v4",
+    "1153-frames", "1153-uniswap-v4",
 ]
 
 

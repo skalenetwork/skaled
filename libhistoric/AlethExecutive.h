@@ -125,7 +125,7 @@ public:
 
     /// EIP-1153 and EIP-6780: share the transaction's transient state with this executive's child
     /// context.
-    void setTransientState( std::shared_ptr< TransientState > _state ) {
+    void setTransientState( std::shared_ptr< TransactionScopedState > _state ) {
         m_transientState = std::move( _state );
     }
 
@@ -195,8 +195,9 @@ private:
     Address m_newAddress;
     size_t m_savepoint = 0;
 
-    std::shared_ptr< TransientState > m_transientState = std::make_shared< TransientState >();
-    TransientState::Savepoint m_transientStateSavepoint;
+    std::shared_ptr< TransactionScopedState > m_transientState =
+        std::make_shared< TransactionScopedState >();
+    TransactionScopedState::Savepoint m_transientStateSavepoint;
 
 #ifdef BITE
     dev::u256 m_txnIndex = dev::u256( -1 );

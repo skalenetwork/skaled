@@ -8,6 +8,7 @@ set(sources
     LegacyVMConfig.h
     LegacyVMCalls.cpp
     LegacyVMOpt.cpp
+    TransactionScopedState.cpp TransactionScopedState.h
     VMFace.h
     VMFactory.cpp VMFactory.h
 )

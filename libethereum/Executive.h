@@ -198,7 +198,7 @@ public:
 
     /// EIP-1153 and EIP-6780: share the transaction's transient state with this executive's child
     /// context.
-    void setTransientState( std::shared_ptr< TransientState > _state ) {
+    void setTransientState( std::shared_ptr< TransactionScopedState > _state ) {
         m_transientState = std::move( _state );
     }
 
@@ -273,8 +273,9 @@ private:
     /// Where revert() rolls the access sets back to, undoing the warmings of this frame.
     AccessSets::Savepoint m_accessSetsSavepoint;
 
-    std::shared_ptr< TransientState > m_transientState = std::make_shared< TransientState >();
-    TransientState::Savepoint m_transientStateSavepoint;
+    std::shared_ptr< TransactionScopedState > m_transientState =
+        std::make_shared< TransactionScopedState >();
+    TransactionScopedState::Savepoint m_transientStateSavepoint;
 
 #ifdef BITE
     u256 m_txnIndex = u256( -1 );  ///< Index of transaction under execution. -1 for external calls

@@ -338,12 +338,12 @@ BOOST_AUTO_TEST_CASE( blobTransactionIsRejected ) {
 // A reverted frame rolls the transient state back to its savepoint, undoing only what it added.
 BOOST_AUTO_TEST_CASE( transientStateRollsBackToSavepoint ) {
     Address const contract{ KeyPair::create().address() };
-    TransientState transient;
+    TransactionScopedState transient;
     transient.storage.store( contract, 1, 5 );
-    TransientState::Savepoint const outer = transient.savepoint();
+    TransactionScopedState::Savepoint const outer = transient.savepoint();
     transient.storage.store( contract, 1, 6 );
     transient.createdContracts.insert( contract );
-    TransientState::Savepoint const inner = transient.savepoint();
+    TransactionScopedState::Savepoint const inner = transient.savepoint();
     transient.storage.store( contract, 2, 7 );
 
     transient.rollback( inner );
