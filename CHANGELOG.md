@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [6.0.0]
 
 Shanghai fork support; ML-DSA signature verification precompiled contracts.
 
@@ -26,6 +26,11 @@ Shanghai fork support; ML-DSA signature verification precompiled contracts.
   and the Paris seal (`parisForkPatchTimestamp` active for the block's parent): a block past
   Shanghai whose parent is pre-Paris, such as block 1 of a chain or the block at a shared
   Paris/Shanghai activation, keeps the London header layout and reports no `withdrawalsRoot`.
+
+### Fixed
+
+- Fix binary consensus stall on split votes at minimum quorum
+  ([skalenetwork/skale-consensus#1069](https://github.com/skalenetwork/skale-consensus/pull/1069))
 
 ## [5.3.1] - 2026-10-12 (beta)
 
