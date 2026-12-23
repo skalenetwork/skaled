@@ -75,9 +75,8 @@ public:
 // the SchainPatch parameters, which is where makeEvmSchedule() and the header encoding read
 // activation from.
 void activateForks( PatchableChainParams& _cp, bool _cancun ) {
-    for ( SchainPatchEnum const patch :
-        { SchainPatchEnum::BerlinForkPatch, SchainPatchEnum::LondonForkPatch,
-            SchainPatchEnum::ShanghaiForkPatch } )
+    for ( SchainPatchEnum const patch : { SchainPatchEnum::BerlinForkPatch,
+              SchainPatchEnum::LondonForkPatch, SchainPatchEnum::ShanghaiForkPatch } )
         _cp.setPatchTimestamp( patch, 1 );
     if ( _cancun )
         _cp.setPatchTimestamp( SchainPatchEnum::CancunForkPatch, 1 );
@@ -86,12 +85,16 @@ void activateForks( PatchableChainParams& _cp, bool _cancun ) {
 }
 
 EVMSchedule shanghaiSchedule() {
-    return ShanghaiForkPatch::makeSchedule( LondonForkPatch::makeSchedule(
-        BerlinForkPatch::makeSchedule( IstanbulSchedule ) ) );
+    return ShanghaiForkPatch::makeSchedule(
+        LondonForkPatch::makeSchedule( BerlinForkPatch::makeSchedule( IstanbulSchedule ) ) );
 }
 
 // MSTORE(0, top of stack) RETURN(0, 32)
 bytes const c_returnTop = fromHex( "60005260206000f3" );
+
+// PUSH32 2^256 - 1
+bytes const c_pushMaxWord =
+    fromHex( "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff" );
 
 class CancunVMFixture : public TestOutputHelperFixture {
 public:
@@ -206,22 +209,25 @@ private:
 // A contract that sets transient slot 0 to 1, calls itself, and then stores transient slot 0 in
 // storage slot 0. The inner call sets transient slot 0 to 2 and then reverts or stops.
 bytes selfCallingContract( bool _innerReverts ) {
-    return fromHex( "36601e57"                      // JUMPI(inner, CALLDATASIZE)
-                    "600160005d"                    // TSTORE(0, 1)
-                    "60006000600160006000305af150"  // CALL(GAS, ADDRESS, 0, 0, 1, 0, 0)
-                    "60005c60005500"                // SSTORE(0, TLOAD(0)) STOP
-                    "5b600260005d" ) +              // inner: TSTORE(0, 2)
-           fromHex( _innerReverts ? "60006000fd" : "00" );  // REVERT(0, 0) or STOP
+    bytes const code = fromHex(
+        "36601e57"                      // JUMPI(inner, CALLDATASIZE)
+        "600160005d"                    // TSTORE(0, 1)
+        "60006000600160006000305af150"  // CALL(GAS, ADDRESS, 0, 0, 1, 0, 0)
+        "60005c60005500"                // SSTORE(0, TLOAD(0)) STOP
+        "5b600260005d"                  // inner: TSTORE(0, 2)
+    );
+    return code + fromHex( _innerReverts ? "60006000fd" : "00" );  // REVERT(0, 0) or STOP
 }
 
 // A contract that CREATEs a contract with the runtime code CALLER SELFDESTRUCT, calls it if
 // _callCreated and stores its address in storage slot 0.
 bytes factoryContract( bool _callCreated ) {
-    bytes code = fromHex( "6a6133ff6000526002601ef3600052"  // MSTORE(0, initcode returning 0x33ff)
-                          "600b60156000f0" );               // CREATE(0, 21, 11)
+    bytes code = fromHex(
+        "6a6133ff6000526002601ef3600052"  // MSTORE(0, initcode returning 0x33ff)
+        "600b60156000f0" );               // CREATE(0, 21, 11)
     if ( _callCreated )
         code += fromHex( "60006000600060006000855af150" );  // CALL(GAS, created, 0, 0, 0, 0, 0)
-    return code + fromHex( "60005500" );                     // SSTORE(0, created) STOP
+    return code + fromHex( "60005500" );                    // SSTORE(0, created) STOP
 }
 
 // A contract that runs _target's code with _callOpcode (CALL or DELEGATECALL) and then stores
@@ -232,7 +238,7 @@ bytes callingContract( Instruction _callOpcode, Address const& _target ) {
         code += fromHex( "6000" );  // no value
     return code + bytes{ 0x73 } + _target.asBytes() +
            bytes{ 0x5a, static_cast< uint8_t >( _callOpcode ), 0x50 } +  // GAS, the call, POP
-           fromHex( "60005c60005500" );  // SSTORE(0, TLOAD(0)) STOP
+           fromHex( "60005c60005500" );                                  // SSTORE(0, TLOAD(0)) STOP
 }
 
 BlockHeader makeHeader( int64_t _timestamp, bool _parisSeal = true ) {
@@ -324,13 +330,8 @@ BOOST_AUTO_TEST_CASE( blobTransactionIsRejected ) {
     body << 1;
     body.appendList( 1 ) << h256( u256( 1 ) << 248 );
     body << 0 << 1 << 1;
-    BOOST_REQUIRE_THROW( Transaction( bytes{ 0x03 } + body.out(), CheckTransaction::None, false,
-                             true, true, true
-#ifdef BITE
-                             ,
-                             false
-#endif
-                             ),
+    BOOST_REQUIRE_THROW(
+        Transaction( bytes{ 0x03 } + body.out(), CheckTransaction::None, false, true, true, true ),
         InvalidTransactionFormat );
 }
 
@@ -394,24 +395,21 @@ BOOST_AUTO_TEST_CASE( mcopyCopiesOverlappingRegions ) {
         fromHex( "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f" );
     bytes const store = bytes{ 0x7f } + word + fromHex( "600052" );  // MSTORE(0, word)
     // MCOPY(1, 0, 32) MLOAD(1)
-    BOOST_REQUIRE_EQUAL( run( true, store + fromHex( "602060006001" "5e" "600151" ) + c_returnTop ),
+    BOOST_REQUIRE_EQUAL( run( true, store + fromHex( "6020600060015e600151" ) + c_returnTop ),
         fromBigEndian< u256 >( word ) );
     // MCOPY(0, 1, 31) MLOAD(0)
     bytes shiftedLeft( word.begin() + 1, word.end() );
     shiftedLeft.push_back( 0x1f );
-    BOOST_REQUIRE_EQUAL( run( true, store + fromHex( "601f60016000" "5e" "600051" ) + c_returnTop ),
+    BOOST_REQUIRE_EQUAL( run( true, store + fromHex( "601f600160005e600051" ) + c_returnTop ),
         fromBigEndian< u256 >( shiftedLeft ) );
 }
 
 BOOST_AUTO_TEST_CASE( mcopyCharges ) {
     // MSTORE(0, 0) MCOPY(1, 0, 32): 3 + 3 per word + memory expansion from one word to two (3)
-    BOOST_REQUIRE_EQUAL(
-        cost( fromHex( "6000600052" "602060006001" "5e00" ), Instruction::MCOPY ), 9 );
+    BOOST_REQUIRE_EQUAL( cost( fromHex( "60006000526020600060015e00" ), Instruction::MCOPY ), 9 );
     // No copy and no memory expansion for zero length, whatever the offsets
     BOOST_REQUIRE_EQUAL(
-        cost( fromHex( "6000" "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
-                       "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
-                       "5e00" ),
+        cost( fromHex( "6000" ) + c_pushMaxWord + c_pushMaxWord + fromHex( "5e00" ),
             Instruction::MCOPY ),
         3 );
 }
@@ -419,19 +417,16 @@ BOOST_AUTO_TEST_CASE( mcopyCharges ) {
 // EIP-5656: reading past the end of memory expands it, as writing does.
 BOOST_AUTO_TEST_CASE( mcopyExpandsMemoryForSource ) {
     // MSTORE(0, 0xff) MCOPY(0, 32, 32): one word of memory, the source is the second word
-    bytes const copy = fromHex( "60ff600052" "602060206000" "5e" );
+    bytes const copy = fromHex( "60ff6000526020602060005e" );
     BOOST_REQUIRE_EQUAL( cost( copy + bytes{ 0x00 }, Instruction::MCOPY ), 9 );
-    BOOST_REQUIRE_EQUAL( run( true, copy + fromHex( "59" ) + c_returnTop ), 64 );      // MSIZE
+    BOOST_REQUIRE_EQUAL( run( true, copy + fromHex( "59" ) + c_returnTop ), 64 );     // MSIZE
     BOOST_REQUIRE_EQUAL( run( true, copy + fromHex( "600051" ) + c_returnTop ), 0 );  // MLOAD(0)
 }
 
 BOOST_AUTO_TEST_CASE( mcopyOfHugeLengthRunsOutOfGas ) {
     // MCOPY(0, 0, 2^256 - 1) and MCOPY(0, 0, 2^32 - 1), whose cost fits in 63 bits
-    BOOST_REQUIRE_THROW(
-        run( true, fromHex( "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
-                            "60006000" "5e" ) ),
-        OutOfGas );
-    BOOST_REQUIRE_THROW( run( true, fromHex( "63ffffffff" "60006000" "5e" ) ), OutOfGas );
+    BOOST_REQUIRE_THROW( run( true, c_pushMaxWord + fromHex( "600060005e" ) ), OutOfGas );
+    BOOST_REQUIRE_THROW( run( true, fromHex( "63ffffffff600060005e" ) ), OutOfGas );
 }
 
 // EIP-4844: blob transactions are rejected, so there is never a versioned hash.

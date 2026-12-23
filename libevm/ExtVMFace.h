@@ -145,7 +145,7 @@ private:
 };
 
 /// What a transaction keeps only until it ends, shared by all its frames: its transient storage
-/// (EIP-1153) and the contracts it created (EIP-6780). A reverted frame rolls back to its savepoint.
+/// (EIP-1153) and created contracts (EIP-6780). A reverted frame rolls back to its savepoint.
 struct TransientState {
     struct Savepoint {
         size_t storage = 0;

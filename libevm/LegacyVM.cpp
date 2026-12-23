@@ -798,12 +798,8 @@ void LegacyVM::interpretCases() {
         }
         NEXT
 #else
-        CASE( JUMPTO )
-        CASE( JUMPIF )
-        CASE( JUMPV )
-        CASE( JUMPSUB )
-        CASE( JUMPSUBV )
-        CASE( RETURNSUB ) CASE( BEGINSUB ) CASE( BEGINDATA ) CASE( GETLOCAL ) CASE( PUTLOCAL ) {
+        CASE( JUMPTO ) CASE( JUMPIF ) CASE( JUMPV ) CASE( JUMPSUB ) CASE( JUMPSUBV )
+            CASE( RETURNSUB ) CASE( BEGINSUB ) CASE( BEGINDATA ) CASE( GETLOCAL ) CASE( PUTLOCAL ) {
             ON_OP();
             throwBadInstruction();
         }
