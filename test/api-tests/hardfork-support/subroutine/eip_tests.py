@@ -9,6 +9,8 @@ from typing import Optional
 from eth_account import Account
 from eth_account.signers.local import LocalAccount
 from web3 import Web3
+from web3.exceptions import ContractCustomError
+from web3.logs import DISCARD
 
 logger = logging.getLogger(__name__)
 
@@ -51,10 +53,11 @@ def _deploy_contract(
     abi: list,
     bytecode: str,
     gas_limit: int = 3_000_000,
+    *constructor_args,
 ) -> str:
     """Deploy a contract and return its address."""
     contract = w3.eth.contract(abi=abi, bytecode=bytecode)
-    tx = contract.constructor().build_transaction(
+    tx = contract.constructor(*constructor_args).build_transaction(
         {
             "from": deployer.address,
             "gas": gas_limit,
@@ -73,7 +76,9 @@ def _deploy_contract(
     return address
 
 
-def _send_tx(w3: Web3, deployer: LocalAccount, tx_dict: dict, pre_wait: float = 0) -> dict:
+def _send_tx(
+    w3: Web3, deployer: LocalAccount, tx_dict: dict, pre_wait: float = 0, poll_latency: float = 5
+) -> dict:
     """Sign, send, and wait for a transaction. Returns the receipt.
 
     Args:
@@ -109,7 +114,7 @@ def _send_tx(w3: Web3, deployer: LocalAccount, tx_dict: dict, pre_wait: float = 
         logger.info("Waiting %.1fs before polling for receipt...", pre_wait)
         time.sleep(pre_wait)
     return w3.eth.wait_for_transaction_receipt(
-        tx_hash, timeout=300, poll_latency=5
+        tx_hash, timeout=300, poll_latency=poll_latency
     )
 
 
@@ -2303,6 +2308,199 @@ def test_eip_3675(
     )
 
 
+def test_eip_1153_call_frames(
+    w3: Web3, deployer: LocalAccount, sol_dir: str, gas_limit: int = 3_000_000
+) -> EIPTestResult:
+    """EIP-1153: transient storage follows frame reverts, the storage owner and the transaction.
+
+    Each scenario runs as a transaction and again as eth_call at that transaction's block,
+    which an archive node serves from historic state.
+    """
+    logger.info("=== EIP-1153 transient storage call frame test ===")
+    eip = "1153-frames"
+    abi, bytecode = _load_artifact(sol_dir, "EIP1153Test")
+    contract, peer = (
+        w3.eth.contract(address=_deploy_contract(w3, deployer, abi, bytecode, gas_limit), abi=abi)
+        for _ in range(2)
+    )
+    functions = contract.functions
+    failed_call, own_value = 0, 1
+
+    def send(call) -> dict:
+        tx = call.build_transaction({"from": deployer.address, "gas": gas_limit})
+        receipt = _send_tx(w3, deployer, tx, poll_latency=0.5)
+        if receipt["status"] != 1:
+            raise RuntimeError(f"{call.fn_name} reverted, gas used {receipt['gasUsed']}")
+        return receipt
+
+    send(functions.store(5))
+    scenarios = [
+        ("value does not outlive its transaction", functions.observe(), [0]),
+        ("inner REVERT", functions.innerFailure(0), [failed_call, own_value]),
+        ("inner invalid opcode", functions.innerFailure(1), [failed_call, own_value]),
+        ("inner out of gas", functions.innerFailure(2), [failed_call, own_value]),
+        (
+            "parent reverts after its children stored",
+            functions.parentRevert(peer.address),
+            [failed_call, own_value, 0],
+        ),
+        ("DELEGATECALL then CALL to peer", functions.storageOwner(peer.address), [7, 0, 7, 9]),
+    ]
+    details = {"contract": contract.address, "peer": peer.address}
+    for name, call, expected in scenarios:
+        receipt = send(call)
+        events = contract.events.Observed().process_receipt(receipt, errors=DISCARD)
+        observed = {
+            "transaction": list(events[0]["args"]["values"]) if events else None,
+            "eth_call": list(
+                call.call({"from": deployer.address}, block_identifier=receipt["blockNumber"])
+            ),
+        }
+        details[name] = observed
+        for source, values in observed.items():
+            if values != expected:
+                return EIPTestResult(
+                    eip=eip,
+                    passed=False,
+                    message=f"{name}: {source} observed {values}, expected {expected}",
+                    details=details,
+                )
+
+    return EIPTestResult(
+        eip=eip,
+        passed=True,
+        message=f"{len(scenarios)} transient storage scenarios match in transactions and eth_call",
+        details=details,
+    )
+
+
+def _load_uniswap_v4_artifact(sol_dir: str, contract_name: str) -> tuple:
+    """Load ABI and bytecode of a contract prebuilt in the @uniswap/v4-core package."""
+    artifact_path = (
+        Path(sol_dir)
+        / "node_modules"
+        / "@uniswap"
+        / "v4-core"
+        / "out"
+        / f"{contract_name}.sol"
+        / f"{contract_name}.json"
+    )
+    if not artifact_path.exists():
+        raise FileNotFoundError(
+            f"Artifact not found at {artifact_path}. Run 'cd sol && bun install' first."
+        )
+    with open(artifact_path) as f:
+        artifact = json.load(f)
+    return artifact["abi"], artifact["bytecode"]["object"]
+
+
+UNISWAP_V4_SQRT_PRICE_1_1 = 2**96
+UNISWAP_V4_MIN_SQRT_PRICE = 4295128739
+UNISWAP_V4_MAX_SQRT_PRICE = 1461446703485210103287273052203988822378723970342
+UNISWAP_V4_POOL_MANAGER_GAS = 8_000_000
+
+
+def test_uniswap_v4_swap(
+    w3: Web3, deployer: LocalAccount, sol_dir: str, gas_limit: int = 3_000_000
+) -> EIPTestResult:
+    """EIP-1153 in real code: Uniswap v4 keeps its lock and balance deltas in transient storage.
+
+    Deploys PoolManager and its test routers as published, adds liquidity and swaps both ways.
+    """
+    logger.info("=== Uniswap v4 swap test ===")
+    eip = "1153-uniswap-v4"
+
+    def deploy(name: str, *args, gas: int = gas_limit):
+        abi, bytecode = _load_uniswap_v4_artifact(sol_dir, name)
+        address = _deploy_contract(w3, deployer, abi, bytecode, gas, *args)
+        return w3.eth.contract(address=address, abi=abi)
+
+    def send(call) -> dict:
+        tx = call.build_transaction({"from": deployer.address, "gas": gas_limit})
+        receipt = _send_tx(w3, deployer, tx, poll_latency=0.5)
+        if receipt["status"] != 1:
+            raise RuntimeError(f"{call.fn_name} reverted, gas used {receipt['gasUsed']}")
+        return receipt
+
+    tokens = sorted(
+        (deploy("TestERC20", 2**128) for _ in range(2)), key=lambda t: int(t.address, 16)
+    )
+    manager = deploy("PoolManager", deployer.address, gas=UNISWAP_V4_POOL_MANAGER_GAS)
+    liquidity_router = deploy("PoolModifyLiquidityTest", manager.address)
+    swap_router = deploy("PoolSwapTest", manager.address)
+    for token in tokens:
+        for router in (liquidity_router, swap_router):
+            send(token.functions.approve(router.address, 2**128))
+
+    no_hooks = "0x0000000000000000000000000000000000000000"
+    key = (tokens[0].address, tokens[1].address, 3000, 60, no_hooks)
+    send(manager.functions.initialize(key, UNISWAP_V4_SQRT_PRICE_1_1))
+    add_liquidity = liquidity_router.get_function_by_signature(
+        "modifyLiquidity((address,address,uint24,int24,address),(int24,int24,int256,bytes32),bytes)"
+    )
+    send(add_liquidity(key, (-600, 600, 10**18, b"\x00" * 32), b""))
+
+    amount_in = 10**15
+    details = {"pool_manager": manager.address}
+
+    def balances() -> list[int]:
+        return [t.functions.balanceOf(deployer.address).call() for t in tokens]
+
+    for zero_for_one in (True, False):
+        price_limit = (
+            UNISWAP_V4_MIN_SQRT_PRICE + 1 if zero_for_one else UNISWAP_V4_MAX_SQRT_PRICE - 1
+        )
+        before = balances()
+        receipt = send(
+            swap_router.functions.swap(
+                key, (zero_for_one, -amount_in, price_limit), (False, False), b""
+            )
+        )
+        moved = [after - prior for after, prior in zip(balances(), before)]
+        paid, received = (moved[0], moved[1]) if zero_for_one else (moved[1], moved[0])
+        swaps = manager.events.Swap().process_receipt(receipt, errors=DISCARD)
+        direction = "zeroForOne" if zero_for_one else "oneForZero"
+        details[direction] = {"moved": moved, "gas_used": receipt["gasUsed"]}
+
+        if paid != -amount_in or not 0 < received < amount_in:
+            return EIPTestResult(
+                eip=eip,
+                passed=False,
+                message=f"{direction}: paid {-paid}, received {received} for {amount_in} in",
+                details=details,
+            )
+        if len(swaps) != 1 or [swaps[0]["args"]["amount0"], swaps[0]["args"]["amount1"]] != moved:
+            return EIPTestResult(
+                eip=eip,
+                passed=False,
+                message=f"{direction}: Swap event does not match the balance changes {moved}",
+                details=details,
+            )
+
+    try:
+        manager.functions.swap(key, (True, -amount_in, UNISWAP_V4_MIN_SQRT_PRICE + 1), b"").call(
+            {"from": deployer.address}
+        )
+    except ContractCustomError as e:
+        locked_selector = Web3.keccak(text="ManagerLocked()")[:4].hex()
+        if locked_selector.removeprefix("0x") not in str(e.data):
+            raise
+    else:
+        return EIPTestResult(
+            eip=eip,
+            passed=False,
+            message="swap outside unlock() did not revert with ManagerLocked",
+            details=details,
+        )
+
+    return EIPTestResult(
+        eip=eip,
+        passed=True,
+        message="Uniswap v4 pool initialized, liquidity added, swapped both ways",
+        details=details,
+    )
+
+
 def _is_anvil(w3: Web3) -> bool:
     try:
         return "anvil" in w3.client_version.lower()
@@ -2453,6 +2651,8 @@ EIP_TEST_MAP = {
     "1559-block-hash-integrity": test_eip_1559_block_hash_integrity,
     "3675":                    test_eip_3675,
     "4399":                    test_eip_4399,
+    "1153-frames":             test_eip_1153_call_frames,
+    "1153-uniswap-v4":         test_uniswap_v4_swap,
 }
 
 ALL_EIPS = [
@@ -2466,6 +2666,7 @@ ALL_EIPS = [
     "1559-fee-history", "1559-max-priority-fee", "1559-genesis-no-basefee",
     "1559-block-hash-integrity",
     "3675", "4399",
+    "1153-frames", "1153-uniswap-v4",
 ]
 
 

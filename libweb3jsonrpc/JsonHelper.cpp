@@ -83,6 +83,11 @@ Json::Value toJson( dev::eth::BlockHeader const& _bi, SealEngineFace* _sealer ) 
         // EIP-4895: Shanghai headers commit to the (always empty) withdrawals list
         if ( _bi.hasWithdrawalsRoot() )
             res["withdrawalsRoot"] = toJS( EmptyTrie );
+        if ( _bi.hasCancunFields() ) {
+            res["blobGasUsed"] = toJS( _bi.blobGasUsed() );
+            res["excessBlobGas"] = toJS( _bi.excessBlobGas() );
+            res["parentBeaconBlockRoot"] = toJS( _bi.parentBeaconBlockRoot() );
+        }
         if ( _sealer )
             for ( auto const& i : _sealer->jsInfo( _bi ) )
                 res[i.first] = i.second;

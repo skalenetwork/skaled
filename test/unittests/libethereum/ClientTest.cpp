@@ -1652,4 +1652,51 @@ BOOST_AUTO_TEST_CASE( restartWithShanghaiBlocks ) {
     BOOST_REQUIRE( secondBlock.hasWithdrawalsRoot() );
 }
 
+// Cancun appends three more fields to the Shanghai layout, so a restarting node must also have the
+// Cancun timestamp loaded before it decodes its stored headers.
+BOOST_AUTO_TEST_CASE( restartWithCancunBlocks ) {
+    struct PatchReset {
+        ~PatchReset() {
+            SchainPatch::init( ChainParams() );
+            SchainPatch::useLatestBlockTimestamp( 0 );
+        }
+    } patchReset;
+
+    TransientDirectory dbDir;
+    auto const productionLikeChain = []( ChainParams& _chainParams ) {
+        _chainParams.setSealEngineName( Ethash::name() );
+        _chainParams.setPatchTimestamps( { { SchainPatchEnum::BerlinForkPatch, 1 },
+            { SchainPatchEnum::LondonForkPatch, 1 }, { SchainPatchEnum::ParisForkPatch, 1 },
+            { SchainPatchEnum::ShanghaiForkPatch, 1 }, { SchainPatchEnum::CancunForkPatch, 1 } } );
+    };
+
+    // Each run adds one block. The second block is the first whose parent is post-Paris on every
+    // build, so it has the seal and the Cancun layout.
+    h256 secondBlockHash;
+    for ( unsigned run = 1; run <= 2; ++run ) {
+        SchainPatch::init( ChainParams() );
+        SchainPatch::useLatestBlockTimestamp( 0 );
+        TestClientFixture fixture( "", dbDir.path(),
+            run == 1 ? WithExisting::Kill : WithExisting::Trust, productionLikeChain );
+        Client& client = *fixture.ethereum();
+        for ( int i = 0; i < 100 && client.number() < run; ++i )
+            std::this_thread::sleep_for( 100ms );
+        BOOST_REQUIRE_GE( client.number(), run );
+        secondBlockHash = client.hashFromNumber( 2 );
+    }
+
+    // A new process starts with no patch parameters loaded
+    SchainPatch::init( ChainParams() );
+    SchainPatch::useLatestBlockTimestamp( 0 );
+
+    TestClientFixture thirdRun( "", dbDir.path(), WithExisting::Trust, productionLikeChain );
+    Client& client = *thirdRun.ethereum();
+    BlockHeader const secondBlock = client.blockInfo( secondBlockHash );
+    BOOST_REQUIRE_EQUAL( secondBlock.hash(), secondBlockHash );
+    BOOST_REQUIRE_EQUAL( secondBlock.sealFieldCount(), 2u );
+    BOOST_REQUIRE( secondBlock.hasCancunFields() );
+    bytes const storedBlock = client.blockChain().block( secondBlockHash );
+    BOOST_REQUIRE_EQUAL( RLP( storedBlock )[0].itemCount(), 20u );
+}
+
 BOOST_AUTO_TEST_SUITE_END()

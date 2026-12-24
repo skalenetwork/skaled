@@ -85,7 +85,7 @@ bool changesMemory( Instruction _inst ) {
            _inst == Instruction::CALL || _inst == Instruction::CALLCODE ||
            _inst == Instruction::SHA3 || _inst == Instruction::CALLDATACOPY ||
            _inst == Instruction::CODECOPY || _inst == Instruction::EXTCODECOPY ||
-           _inst == Instruction::DELEGATECALL;
+           _inst == Instruction::DELEGATECALL || _inst == Instruction::MCOPY;
 }
 
 bool changesStorage( Instruction _inst ) {
@@ -420,7 +420,8 @@ bool Executive::call( CallParameters const& _p, u256 const& _gasPrice, Address c
     }
 
     m_savepoint = m_s.savepoint();
-    m_accessSetsSnapshot = *m_accessSets;
+    m_accessSetsSavepoint = m_accessSets->savepoint();
+    m_transientStateSavepoint = m_transientState->savepoint();
 
     bool accessAsPrecompiled =
         m_chainParams.isPrecompiled( _p.codeAddress, m_envInfo.number() ) &&
@@ -497,6 +498,7 @@ bool Executive::call( CallParameters const& _p, u256 const& _gasPrice, Address c
 #endif
             );
             m_ext->accessSets = m_accessSets;
+            m_ext->transientState = m_transientState;
         }
     }
 
@@ -540,7 +542,8 @@ bool Executive::executeCreate( Address const& _sender, u256 const& _endowment,
         m_s.incNonce( _sender );
 
     m_savepoint = m_s.savepoint();
-    m_accessSetsSnapshot = *m_accessSets;
+    m_accessSetsSavepoint = m_accessSets->savepoint();
+    m_transientStateSavepoint = m_transientState->savepoint();
 
     m_isCreation = true;
 
@@ -558,6 +561,7 @@ bool Executive::executeCreate( Address const& _sender, u256 const& _endowment,
         m_ext = {};  // cancel the _init execution if there are any scheduled.
         return !m_ext;
     }
+    m_transientState->createdContracts.insert( m_newAddress );
 
     // Transfer ether before deploying the code. This will also create new
     // account if it does not exist yet.
@@ -585,6 +589,7 @@ bool Executive::executeCreate( Address const& _sender, u256 const& _endowment,
 #endif
         );
         m_ext->accessSets = m_accessSets;
+        m_ext->transientState = m_transientState;
     } else
         // code stays empty, but we set the version
         m_s.setCode( m_newAddress, {}, _version );
@@ -786,7 +791,7 @@ void Executive::revert() {
     // Set result address to the null one.
     m_newAddress = {};
     m_s.rollback( m_savepoint );
-    // EIP-2929: restore the access sets to the state before this sub-call frame executed.
-    // Warmings added by opcodes inside this frame (SLOAD, CALL, etc.) are discarded.
-    *m_accessSets = m_accessSetsSnapshot;
+    // EIP-2929: warmings added by opcodes inside this frame (SLOAD, CALL, etc.) are discarded.
+    m_accessSets->rollback( m_accessSetsSavepoint );
+    m_transientState->rollback( m_transientStateSavepoint );
 }

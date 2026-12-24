@@ -31,6 +31,7 @@ enum class SchainPatchEnum {
     ParisForkPatch,  // EIP-3675 + EIP-4399
     MlDsaPrecompilePatch,
     ShanghaiForkPatch,  // EIP-3651 + EIP-3855 + EIP-3860 + EIP-4895
+    CancunForkPatch,    // EIP-1153 + EIP-4788 + EIP-4844 + EIP-5656 + EIP-6780 + EIP-7516
 #ifdef BITE
     Bite2Patch,
     DecryptedTxFieldsPatch,

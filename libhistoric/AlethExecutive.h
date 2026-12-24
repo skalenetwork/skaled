@@ -123,6 +123,12 @@ public:
     /// Finalise an operation through accruing the substate into the parent context.
     void accrueSubState( SubState& _parentContext );
 
+    /// EIP-1153 and EIP-6780: share the transaction's transient state with this executive's child
+    /// context.
+    void setTransientState( std::shared_ptr< TransactionScopedState > _state ) {
+        m_transientState = std::move( _state );
+    }
+
     /// Executes (or continues execution of) the VM.
     /// @returns false iff go() must be called again to finish the transaction.
     bool go( OnOpFunc const& _onOp = OnOpFunc() );
@@ -188,6 +194,10 @@ private:
     bool m_isCreation = false;
     Address m_newAddress;
     size_t m_savepoint = 0;
+
+    std::shared_ptr< TransactionScopedState > m_transientState =
+        std::make_shared< TransactionScopedState >();
+    TransactionScopedState::Savepoint m_transientStateSavepoint;
 
 #ifdef BITE
     dev::u256 m_txnIndex = dev::u256( -1 );

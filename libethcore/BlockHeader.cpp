@@ -153,6 +153,20 @@ bool BlockHeader::hasWithdrawalsRoot() const {
         static_cast< time_t >( timestamp() ), number(), sealFieldCount() );
 }
 
+// EIP-4844 and EIP-4788: Cancun appends blobGasUsed, excessBlobGas and parentBeaconBlockRoot to
+// the Shanghai layout, which gives Ethereum's 20-field Cancun header.
+static const unsigned c_cancunFields = 3;
+
+static bool headerHasCancunFields( time_t _timestamp, int64_t _number, size_t _sealFields ) {
+    return headerHasWithdrawalsRoot( _timestamp, _number, _sealFields ) &&
+           CancunForkPatch::isEnabledWhen( _timestamp );
+}
+
+bool BlockHeader::hasCancunFields() const {
+    return headerHasCancunFields(
+        static_cast< time_t >( timestamp() ), number(), sealFieldCount() );
+}
+
 void BlockHeader::streamRLP( RLPStream& _s, IncludeSeal _i ) const {
     // Genesis (block 0) never carries baseFeePerGas in its RLP, even if its timestamp falls
     // inside the London-active range. This keeps the genesis hash stable across London
@@ -162,9 +176,12 @@ void BlockHeader::streamRLP( RLPStream& _s, IncludeSeal _i ) const {
     // No m_sealLock: hash() holds m_hashLock here, and setSeal() takes them in the opposite order.
     const bool writeWithdrawalsRoot =
         headerHasWithdrawalsRoot( static_cast< time_t >( timestamp() ), number(), m_seal.size() );
+    const bool writeCancunFields =
+        headerHasCancunFields( static_cast< time_t >( timestamp() ), number(), m_seal.size() );
     if ( _i != OnlySeal ) {
         _s.appendList( BlockHeader::BasicFields + ( writeBaseFee ? 1 : 0 ) +
                        ( writeWithdrawalsRoot ? 1 : 0 ) +
+                       ( writeCancunFields ? c_cancunFields : 0 ) +
                        ( _i == WithoutSeal ? 0 : m_seal.size() ) );
         BlockHeader::streamRLPFields( _s );
     }
@@ -176,6 +193,8 @@ void BlockHeader::streamRLP( RLPStream& _s, IncludeSeal _i ) const {
             _s << m_baseFeePerGas;
         if ( writeWithdrawalsRoot )
             _s << EmptyTrie;  // SKALE has no withdrawals: always the empty-list root
+        if ( writeCancunFields )
+            _s << blobGasUsed() << excessBlobGas() << parentBeaconBlockRoot();
     }
 }
 
@@ -228,28 +247,36 @@ void BlockHeader::populate( RLP const& _header ) {
         // All subsequent London blocks written by streamRLP() always include it after the seal.
         const bool expectBaseFee = london && m_number > 0;
         const unsigned totalItems = _header.itemCount();
-        // Non-genesis London headers have 14 items (no seal), 16 (2-field seal) or 17 (seal and
-        // withdrawalsRoot). Reject other counts to avoid misreading a seal field.
+        // Non-genesis London headers have 14 items (no seal), 16 (2-field seal), 17 (seal and
+        // withdrawalsRoot) or 20 (and the Cancun fields). Reject other counts to avoid misreading
+        // a seal field.
         bool expectWithdrawalsRoot = false;
+        bool expectCancunFields = false;
         if ( expectBaseFee ) {
             const bool sealedHasWithdrawalsRoot =
                 headerHasWithdrawalsRoot( ownTimestamp, m_number, c_parisSealFields );
+            const bool sealedHasCancunFields =
+                headerHasCancunFields( ownTimestamp, m_number, c_parisSealFields );
             const unsigned emptySealShape = BasicFields + 0 + 1;
-            const unsigned twoFieldSealShape =
-                BasicFields + c_parisSealFields + 1 + ( sealedHasWithdrawalsRoot ? 1 : 0 );
+            const unsigned twoFieldSealShape = BasicFields + c_parisSealFields + 1 +
+                                               ( sealedHasWithdrawalsRoot ? 1 : 0 ) +
+                                               ( sealedHasCancunFields ? c_cancunFields : 0 );
             if ( totalItems != emptySealShape && totalItems != twoFieldSealShape ) {
                 BOOST_THROW_EXCEPTION(
                     InvalidBlockFormat()
                     << errinfo_comment( "London block header has wrong field count (expected 14 "
-                                        "for an empty seal, or 16 for a 2-field seal and 17 once "
-                                        "Shanghai adds withdrawalsRoot; a field may be missing "
-                                        "or the seal length is wrong)" )
+                                        "for an empty seal, or 16 for a 2-field seal, 17 once "
+                                        "Shanghai adds withdrawalsRoot and 20 once Cancun adds "
+                                        "its fields; a field may be missing or the seal length "
+                                        "is wrong)" )
                     << BadFieldError( 13, std::string( "<missing-or-misaligned>" ) ) );
             }
             expectWithdrawalsRoot = sealedHasWithdrawalsRoot && totalItems == twoFieldSealShape;
+            expectCancunFields = sealedHasCancunFields && totalItems == twoFieldSealShape;
         }
-        const unsigned trailingFields =
-            ( expectBaseFee ? 1 : 0 ) + ( expectWithdrawalsRoot ? 1 : 0 );
+        const unsigned trailingFields = ( expectBaseFee ? 1 : 0 ) +
+                                        ( expectWithdrawalsRoot ? 1 : 0 ) +
+                                        ( expectCancunFields ? c_cancunFields : 0 );
         const unsigned sealEnd = totalItems - trailingFields;
         for ( unsigned i = 13; i < sealEnd; ++i )
             m_seal.push_back( _header[i].data().toBytes() );
@@ -262,6 +289,13 @@ void BlockHeader::populate( RLP const& _header ) {
              _header[field = sealEnd + 1].toHash< h256 >( RLP::VeryStrict ) != EmptyTrie )
             BOOST_THROW_EXCEPTION( InvalidBlockFormat() << errinfo_comment(
                                        "withdrawalsRoot is not the empty-list root" ) );
+        if ( expectCancunFields &&
+             ( _header[field = sealEnd + 2].toInt< u256 >() != blobGasUsed() ||
+                 _header[field = sealEnd + 3].toInt< u256 >() != excessBlobGas() ||
+                 _header[field = sealEnd + 4].toHash< h256 >( RLP::VeryStrict ) !=
+                     parentBeaconBlockRoot() ) )
+            BOOST_THROW_EXCEPTION( InvalidBlockFormat() << errinfo_comment(
+                                       "blob gas or parentBeaconBlockRoot is not zero" ) );
     } catch ( Exception const& _e ) {
         _e << errinfo_name( "invalid block header format" )
            << BadFieldError( field, toHex( _header[field].data().toBytes() ) );

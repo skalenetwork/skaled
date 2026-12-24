@@ -82,6 +82,8 @@ enum class Instruction : uint8_t {
     CHAINID,                  ///< get the network's ChainID
     SELFBALANCE,              ///< get balance of the current address
     BASEFEE = 0x48,           ///< get the block's base fee (EIP-3198)
+    BLOBHASH = 0x49,          ///< get a versioned hash of the transaction's blobs (EIP-4844)
+    BLOBBASEFEE = 0x4a,       ///< get the block's blob base fee (EIP-7516)
 
     POP = 0x50,  ///< remove item from stack
     MLOAD,       ///< load word from memory
@@ -95,11 +97,11 @@ enum class Instruction : uint8_t {
     MSIZE,       ///< get the size of active memory
     GAS,         ///< get the amount of available gas
     JUMPDEST,    ///< set a potential jump destination
-#ifdef FAIR
+
     TLOAD = 0x5c,   // EIP-1153
     TSTORE = 0x5d,  // EIP-1153
     MCOPY = 0x5e,   // EIP-5656
-#endif
+
     PUSH0 = 0x5f,  // EIP-3855
     PUSH1 = 0x60,  ///< place 1 byte item on stack
     PUSH2,         ///< place 2 byte item on stack
@@ -236,7 +238,8 @@ enum class Instruction : uint8_t {
     REVERT = 0xfd,  ///< stop execution and revert state changes, without consuming all provided gas
     INVALID = 0xfe,  ///< dedicated invalid instruction
     SUICIDE = 0xff   ///< SELFDESTRUCT: halt execution and register account for later deletion;
-                     ///< deprecated by EIP-6049 (Shanghai)
+                     ///< deprecated by EIP-6049 (Shanghai); since EIP-6780 (Cancun) deletes only
+                     ///< a contract created in the same transaction
 };
 
 enum class Tier : unsigned {

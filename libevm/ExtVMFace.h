@@ -18,6 +18,7 @@
 #pragma once
 
 #include "Instruction.h"
+#include "TransactionScopedState.h"
 
 #include <libdevcore/Common.h>
 #include <libdevcore/CommonData.h>
@@ -31,6 +32,7 @@
 
 #include <boost/optional.hpp>
 #include <functional>
+#include <map>
 #include <set>
 
 namespace dev {
@@ -79,11 +81,6 @@ private:
     bytes m_bytes;
 };
 
-
-struct AccessSets {
-    std::set< Address > accessedAddresses;
-    std::set< std::pair< Address, u256 > > accessedStorageKeys;
-};
 
 struct SubState {
     std::set< Address > suicides;  ///< Any accounts that have suicided.
@@ -222,6 +219,14 @@ public:
     /// Read original storage value (before modifications in the current transaction).
     virtual u256 originalStorageValue( u256 const& ) { return 0; }
 
+    u256 transientStore( u256 const& _key ) const {
+        return transientState->storage.load( myAddress, _key );
+    }
+
+    void setTransientStore( u256 const& _key, u256 const& _value ) {
+        transientState->storage.store( myAddress, _key, _value );
+    }
+
     /// Read address's balance.
     virtual u256 balance( Address ) { return 0; }
 
@@ -288,6 +293,8 @@ public:
     u256 salt;           ///< Values used in new address construction by CREATE2
     SubState sub;        ///< Sub-band VM state (suicides, refund counter, logs).
     std::shared_ptr< AccessSets > accessSets = std::make_shared< AccessSets >();
+    std::shared_ptr< TransactionScopedState > transientState =
+        std::make_shared< TransactionScopedState >();
     unsigned depth = 0;       ///< Depth of the present call.
     bool isCreate = false;    ///< Is this a CREATE call?
     bool staticCall = false;  ///< Throw on state changing.

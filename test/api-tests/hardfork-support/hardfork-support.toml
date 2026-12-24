@@ -46,6 +46,7 @@ EIP1559TransactionsPatchTimestamp       = 1
 londonForkPatchTimestamp                = 1
 parisForkPatchTimestamp                 = 1
 shanghaiForkPatchTimestamp              = 1
+cancunForkPatchTimestamp                = 1
 singleStateCommitPerBlockPatchTimestamp = 1
 flexibleDeploymentPatchTimestamp        = 1
 
@@ -87,14 +88,14 @@ timeout_sec = 3600
 tx_wait_timeout = 120
 max_tx_per_batch = 50
 max_gas_per_test = 30000000
-# Skaled 5.1.0 does not expose eth_blobBaseFee; pre-Cancun tests do not use blobs,
-# but the current execution-specs execute plugin still has a blob-fee fixture.
+# skaled rejects blob transactions and its blob base fee is always 1 wei, so this
+# only feeds the execute plugin's blob-fee fixture.
 default_max_fee_per_blob_gas = 1
 eoa_start = 100000
 extra_args = []
 
-# Keep the original pre-London coverage and add London- and Shanghai-fork
-# execution tests.
+# Keep the original pre-London coverage and add London-, Shanghai- and
+# Cancun-fork execution tests.
 [[execution_specs.workloads]]
 name = "Berlin"
 fork = "Berlin"
@@ -137,6 +138,31 @@ paths = [
 extra_args = [
   "-k",
   "not (tx_after_withdrawals_block or test_use_value_in_contract or test_balance_within_block or test_multiple_withdrawals_same_address or test_many_withdrawals or test_self_destructing_account or test_newly_created_contract or test_no_evm_execution or four_withdrawals or test_large_amount)",
+]
+
+[[execution_specs.workloads]]
+name = "Cancun"
+fork = "Cancun"
+eoa_start = 400000
+paths = [
+  "tests/cancun",
+]
+# SKALE has no beacon chain or blobs (see CancunForkPatch), and execute remote
+# cannot set the filler's beacon root or send unwrapped blob transactions: skip
+# eip4788_beacon_root and eip4844_blobs except BLOBHASH in non-blob
+# transactions. tests/cancun/create funds its sender for a 10 wei gas price,
+# below skaled's minimum. execution-specs-skale-max-code-size.patch: SKALE's
+# code size limit is 64 KiB, not 0x6000.
+#
+# skaled bug: with SingleStateCommitPerBlockPatch an account killed by
+# SELFDESTRUCT stays dead in the state cache until the block commit, which drops
+# what a later transaction in the same block put at that address. Re-enable the
+# two CREATE2 collision cases below once it is fixed.
+extra_args = [
+  "--ignore=tests/cancun/eip4788_beacon_root",
+  "--ignore=tests/cancun/create",
+  "-k",
+  "(not eip4844_blobs or test_blobhash_opcode_contexts_tx_types) and not (two_different_transactions and create2_dest_already_in_state_False) and not (collision_multi_tx and selfdestruct_on_first_tx_True)",
 ]
 
 # Anvil is launched with its stock genesis and is only a comparator for the

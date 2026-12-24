@@ -213,6 +213,9 @@ public:
         this->bindAndAddMethod( jsonrpc::Procedure( "eth_maxPriorityFeePerGas",
                                     jsonrpc::PARAMS_BY_POSITION, jsonrpc::JSON_STRING, NULL ),
             &dev::rpc::EthFace::eth_maxPriorityFeePerGasI );
+        this->bindAndAddMethod( jsonrpc::Procedure( "eth_blobBaseFee", jsonrpc::PARAMS_BY_POSITION,
+                                    jsonrpc::JSON_STRING, NULL ),
+            &dev::rpc::EthFace::eth_blobBaseFeeI );
     }
 
     inline virtual void eth_protocolVersionI( const Json::Value& request, Json::Value& response ) {
@@ -432,6 +435,10 @@ public:
         ( void ) request;
         response = this->eth_maxPriorityFeePerGas();
     }
+    inline virtual void eth_blobBaseFeeI( const Json::Value& request, Json::Value& response ) {
+        ( void ) request;
+        response = this->eth_blobBaseFee();
+    }
     virtual std::string eth_protocolVersion() = 0;
     virtual std::string eth_hashrate() = 0;
     virtual std::string eth_coinbase() = 0;
@@ -498,6 +505,7 @@ public:
     virtual Json::Value eth_feeHistory(
         dev::u256 param1, const std::string& param2, const Json::Value& param3 ) = 0;
     virtual std::string eth_maxPriorityFeePerGas() = 0;
+    virtual std::string eth_blobBaseFee() = 0;
 };
 
 }  // namespace rpc

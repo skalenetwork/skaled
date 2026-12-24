@@ -103,6 +103,7 @@ public:
     Json::Value eth_pendingTransactions() noexcept( false );
     std::string eth_sendRawTransaction( const std::string& param1 ) noexcept( false );
     std::string eth_maxPriorityFeePerGas() noexcept( false );
+    std::string eth_blobBaseFee() noexcept( false );
     Json::Value eth_createAccessList(
         const Json::Value& param1, const std::string& param2 ) noexcept( false );
     Json::Value eth_feeHistory( const Json::Value& param1, const std::string& param2,

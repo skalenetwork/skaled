@@ -491,6 +491,7 @@ Otherwise - object with the following fields:
  - "size": decimal literal;
  - "uncles": empty arra;
  - "baseFeePerGas": "0x"-prefixed hex `String`, gas price in block, field is present only if EIP-1559 is enabled; for rotated out old blocks this field is set to latest gasPrice;
+ - "blobGasUsed", "excessBlobGas": `String` "0x0", "parentBeaconBlockRoot": `String` "0x0000000000000000000000000000000000000000000000000000000000000000", 32 bytes; fields are present only in blocks that have the Cancun header layout;
  - "transactions": array of transaction hashes ("0x"-prefixed hex `String`s, 32 bytes) OR detaled transactions info (same as in `eth_getTransactionByHash`) if 2nd argument was `true`;
 
 ### `eth_getBlockByNumber`
@@ -928,6 +929,14 @@ Object, see `eth_getTransactionByHash`
 None
 #### Return format
 "0x0"
+
+### `eth_blobBaseFee`
+#### Description
+Blob base fee (EIP-4844). SKALE has no blobs and rejects blob transactions, so it is always the minimum, 1 wei
+#### Parameters
+None
+#### Return format
+"0x1"
 
 ### `eth_notePassword`
 #### Parameters

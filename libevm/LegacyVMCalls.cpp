@@ -56,11 +56,13 @@ void LegacyVM::throwDisallowedStateChange() {
     BOOST_THROW_EXCEPTION( DisallowedStateChange() );
 }
 
-#ifdef FAIR
 void LegacyVM::throwUnsupportedDencunOpcode() {
+#ifdef FAIR
     BOOST_THROW_EXCEPTION( UnsupportedDencunOpcode() );
-}
+#else
+    throwBadInstruction();
 #endif
+}
 
 // throwBadStack is called from fetchInstruction() -> adjustStack()
 // its the only exception that can happen before ON_OP() log is done for an opcode case in VM.cpp

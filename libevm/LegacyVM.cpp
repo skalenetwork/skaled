@@ -798,22 +798,8 @@ void LegacyVM::interpretCases() {
         }
         NEXT
 #else
-
-
-#ifdef FAIR
-        CASE( TLOAD ) CASE( TSTORE ) CASE( MCOPY ) {
-            ON_OP();
-            throwUnsupportedDencunOpcode();
-        }
-        CONTINUE
-#endif
-
-        CASE( JUMPTO )
-        CASE( JUMPIF )
-        CASE( JUMPV )
-        CASE( JUMPSUB )
-        CASE( JUMPSUBV )
-        CASE( RETURNSUB ) CASE( BEGINSUB ) CASE( BEGINDATA ) CASE( GETLOCAL ) CASE( PUTLOCAL ) {
+        CASE( JUMPTO ) CASE( JUMPIF ) CASE( JUMPV ) CASE( JUMPSUB ) CASE( JUMPSUBV )
+            CASE( RETURNSUB ) CASE( BEGINSUB ) CASE( BEGINDATA ) CASE( GETLOCAL ) CASE( PUTLOCAL ) {
             ON_OP();
             throwBadInstruction();
         }
@@ -1246,6 +1232,23 @@ void LegacyVM::interpretCases() {
         }
         NEXT
 
+        CASE( MCOPY ) {
+            if ( !m_schedule->haveMcopy ) {
+                ON_OP();
+                throwUnsupportedDencunOpcode();
+            }
+            m_copyMemSize = toInt63( m_SP[2] );
+            updateMem( std::max( memNeed( m_SP[0], m_SP[2] ), memNeed( m_SP[1], m_SP[2] ) ) );
+            ON_OP();
+            updateIOGas();
+
+            if ( m_SP[2] > 0 )
+                std::memmove( m_mem.data() + static_cast< size_t >( m_SP[0] ),
+                    m_mem.data() + static_cast< size_t >( m_SP[1] ),
+                    static_cast< size_t >( m_SP[2] ) );
+        }
+        NEXT
+
         CASE( RETURNDATACOPY ) {
             if ( !m_schedule->haveReturnData ) {
                 ON_OP();
@@ -1403,6 +1406,31 @@ void LegacyVM::interpretCases() {
             updateIOGas();
 
             m_SPP[0] = m_ext->envInfo().baseFeePerGas();
+        }
+        NEXT
+
+        CASE( BLOBHASH ) {
+            ON_OP();
+
+            if ( !m_schedule->haveBlobHash )
+                throwBadInstruction();
+
+            updateIOGas();
+
+            // Blob transactions are rejected, so no transaction has blob versioned hashes
+            m_SPP[0] = 0;
+        }
+        NEXT
+
+        CASE( BLOBBASEFEE ) {
+            ON_OP();
+
+            if ( !m_schedule->haveBlobBaseFee )
+                throwBadInstruction();
+
+            updateIOGas();
+
+            m_SPP[0] = m_ext->envInfo().header().blobBaseFee();
         }
         NEXT
 
@@ -1624,6 +1652,36 @@ void LegacyVM::interpretCases() {
 #else
             m_ext->setStore( m_SP[0], m_SP[1] );
 #endif
+        }
+        NEXT
+
+        CASE( TLOAD ) {
+            if ( !m_schedule->haveTransientStorage ) {
+                ON_OP();
+                throwUnsupportedDencunOpcode();
+            }
+            m_runGas = toInt63( m_schedule->warmStorageReadCost );
+            ON_OP();
+            updateIOGas();
+
+            m_SPP[0] = m_ext->transientStore( m_SP[0] );
+        }
+        NEXT
+
+        CASE( TSTORE ) {
+            if ( !m_schedule->haveTransientStorage ) {
+                ON_OP();
+                throwUnsupportedDencunOpcode();
+            }
+            if ( m_ext->staticCall ) {
+                ON_OP();
+                throwDisallowedStateChange();
+            }
+            m_runGas = toInt63( m_schedule->warmStorageReadCost );
+            ON_OP();
+            updateIOGas();
+
+            m_ext->setTransientStore( m_SP[0], m_SP[1] );
         }
         NEXT
 

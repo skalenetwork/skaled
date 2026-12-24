@@ -196,6 +196,12 @@ public:
     /// EIP-2929: share the transaction-global access sets with this executive's child context.
     void setAccessSets( std::shared_ptr< AccessSets > _sets ) { m_accessSets = std::move( _sets ); }
 
+    /// EIP-1153 and EIP-6780: share the transaction's transient state with this executive's child
+    /// context.
+    void setTransientState( std::shared_ptr< TransactionScopedState > _state ) {
+        m_transientState = std::move( _state );
+    }
+
     /// Executes (or continues execution of) the VM.
     /// @returns false iff go() must be called again to finish the transaction.
     bool go( OnOpFunc const& _onOp = OnOpFunc() );
@@ -264,9 +270,12 @@ private:
     size_t m_savepoint = 0;
 
     std::shared_ptr< AccessSets > m_accessSets = std::make_shared< AccessSets >();
-    /// Snapshot of access sets taken at savepoint; restored in revert() to roll back
-    /// any warmings that occurred inside this sub-call frame.
-    AccessSets m_accessSetsSnapshot;
+    /// Where revert() rolls the access sets back to, undoing the warmings of this frame.
+    AccessSets::Savepoint m_accessSetsSavepoint;
+
+    std::shared_ptr< TransactionScopedState > m_transientState =
+        std::make_shared< TransactionScopedState >();
+    TransactionScopedState::Savepoint m_transientStateSavepoint;
 
 #ifdef BITE
     u256 m_txnIndex = u256( -1 );  ///< Index of transaction under execution. -1 for external calls
