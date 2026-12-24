@@ -60,6 +60,8 @@ constexpr int c_coldSlot = 2100;
 constexpr unsigned c_gasLimit = 1000000;
 
 Address const c_identityPrecompile{ 0x04 };
+// Enabled by MlDsaPrecompilePatch.
+Address const c_mlDsa44Precompile{ 0x1012 };
 
 // Restores the default SchainPatch parameters (every patch disabled) when a test ends.
 struct PatchResetGuard {
@@ -67,6 +69,17 @@ struct PatchResetGuard {
         ChainParams cp( genesisInfo( Network::ConstantinopleTest ) );
         SchainPatch::init( cp );
         SchainPatch::useLatestBlockTimestamp( 0 );
+    }
+};
+
+// Chain parameters that can bind one more precompiled. Only the config loader binds them otherwise.
+class TestChainParams : public ChainParams {
+public:
+    using ChainParams::ChainParams;
+
+    void bindPrecompiled( Address const& _address ) {
+        precompiled[_address] = precompiled.at( c_identityPrecompile );
+        rebuildPrecompiledAddresses();
     }
 };
 
@@ -185,6 +198,8 @@ public:
 
     void setCode( Address const& _address, bytes const& _code ) { m_code[_address] = _code; }
 
+    void bindPrecompiled( Address const& _address ) { m_chainParams.bindPrecompiled( _address ); }
+
     Transaction callTransaction( Address const& _to ) const {
         return sign( Transaction( 0, 0, c_gasLimit, _to, bytes(), 0 ) );
     }
@@ -285,7 +300,7 @@ private:
     }
 
     PatchResetGuard m_patchResetGuard;
-    ChainParams m_chainParams{ genesisInfo( Network::ConstantinopleTest ) };
+    TestChainParams m_chainParams{ genesisInfo( Network::ConstantinopleTest ) };
     FixedLastBlockHashes m_lastBlockHashes;
     KeyPair m_sender{ KeyPair::create() };
     Address m_author{ KeyPair::create().address() };
@@ -388,6 +403,18 @@ BOOST_AUTO_TEST_CASE( coinbaseStartsWarmFromShanghai ) {
     checkHistoricMatchesLive( callTransaction( contract ), { c_coldAccount } );
 
     activate( SchainPatchEnum::ShanghaiForkPatch );
+    checkHistoricMatchesLive( callTransaction( contract ), { c_warm } );
+}
+
+// A precompiled that a patch enables starts warm only once that patch is active.
+BOOST_AUTO_TEST_CASE( patchGatedPrecompiledStartsWarmOnceEnabled ) {
+    bindPrecompiled( c_mlDsa44Precompile );
+    Address const contract = KeyPair::create().address();
+    setCode( contract, Assembler().balance( c_mlDsa44Precompile ).code() );
+
+    checkHistoricMatchesLive( callTransaction( contract ), { c_coldAccount } );
+
+    activate( SchainPatchEnum::MlDsaPrecompilePatch );
     checkHistoricMatchesLive( callTransaction( contract ), { c_warm } );
 }
 

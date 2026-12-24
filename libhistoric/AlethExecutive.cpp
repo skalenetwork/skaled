@@ -168,7 +168,8 @@ void AlethExecutive::initAccessSets( EVMSchedule const& _schedule ) {
     }
 
     for ( auto const& addr : m_chainParams.precompiledAddresses() ) {
-        m_accessSets->accessedAddresses.insert( addr );
+        if ( isPrecompiledEnabledAtTimestamp( addr, m_envInfo.committedBlockTimestamp() ) )
+            m_accessSets->accessedAddresses.insert( addr );
     }
 
     if ( m_t.txType() != TransactionType::Legacy ) {
