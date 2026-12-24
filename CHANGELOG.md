@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [6.0.0]
 
 Shanghai fork support; ML-DSA signature verification precompiled contracts.
 
@@ -43,6 +43,8 @@ Shanghai fork support; ML-DSA signature verification precompiled contracts.
   re-created and destroyed again in one block loses the storage it wrote in that block. The total
   storage usage counter is not changed by the patch: as before, it drops when a destroyed
   contract's storage was written in the same block and stays when it was written earlier.
+- Fix binary consensus stall on split votes at minimum quorum
+  ([skalenetwork/skale-consensus#1069](https://github.com/skalenetwork/skale-consensus/pull/1069))
 
 ## [5.3.1] - 2026-10-12 (beta)
 
