@@ -4,16 +4,28 @@ All notable changes to this project will be documented in this file.
 
 ## [6.0.0]
 
+Shanghai fork support; ML-DSA signature verification precompiled contracts.
+
 ### Breaking Changes
 
-| Patch Name           | Description                                                                                      |
-| -------------------- | ------------------------------------------------------------------------------------------------ |
-| MlDsaPrecompilePatch | Enables the ML-DSA (FIPS 204) signature verification precompiled contracts at `0x1012`-`0x1014`. |
+| Patch Name           | Description                                                                                                                                                                                                 |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MlDsaPrecompilePatch | Enables the ML-DSA (FIPS 204) signature verification precompiled contracts at `0x1012`-`0x1014`.                                                                                                            |
+| ShanghaiForkPatch    | Enables Shanghai rules: EIP-3651 warm COINBASE, EIP-3855 PUSH0, EIP-3860 initcode metering and a 131072-byte initcode limit (2 × SKALE's 64 KiB code size), and an EIP-4895 `withdrawalsRoot` header field. |
 
 ### Added
 
 - ML-DSA-44, ML-DSA-65 and ML-DSA-87 signature verification precompiled contracts
   (`verifyMLDSA44`, `verifyMLDSA65`, `verifyMLDSA87`), see `docs/features/mldsa-precompiles.md`
+- Shanghai fork support: EIP-3651 warm COINBASE, EIP-3855 PUSH0, EIP-3860 initcode limit and
+  metering, and EIP-4895 `withdrawalsRoot`/`withdrawals` in block headers and JSON-RPC. SKALE has
+  no beacon chain, so the withdrawals list is always empty and blocks with any other
+  `withdrawalsRoot` are rejected. EIP-6049 only deprecates `SELFDESTRUCT`; behavior is unchanged.
+  Activated by `shanghaiForkPatchTimestamp` in the sChain config; FAIR builds do not pre-enable it.
+  Warm COINBASE needs `berlinForkPatchTimestamp`. The header field needs `londonForkPatchTimestamp`
+  and the Paris seal (`parisForkPatchTimestamp` active for the block's parent): a block past
+  Shanghai whose parent is pre-Paris, such as block 1 of a chain or the block at a shared
+  Paris/Shanghai activation, keeps the London header layout and reports no `withdrawalsRoot`.
 
 ### Fixed
 

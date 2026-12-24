@@ -692,6 +692,17 @@ int64_t TransactionBase::baseGasRequired(
                 InvalidTransactionFormat() << errinfo_comment( "Gas calculation overflow" ) );
         g += dataCost;
     }
+
+    // EIP-3860: contract creation also pays initcodeWordGas (0 before Shanghai) per 32-byte word.
+    // The product cannot overflow: the word count is bounded by data held in memory.
+    if ( _contractCreation ) {
+        int64_t const initcodeCost = static_cast< int64_t >( ( _data.size() + 31 ) / 32 ) *
+                                     static_cast< int64_t >( _es.initcodeWordGas );
+        if ( g > std::numeric_limits< int64_t >::max() - initcodeCost )
+            BOOST_THROW_EXCEPTION(
+                InvalidTransactionFormat() << errinfo_comment( "Gas calculation overflow" ) );
+        g += initcodeCost;
+    }
     return g;
 }
 
