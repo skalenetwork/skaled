@@ -228,5 +228,18 @@ private:
 
 static constexpr size_t UINT256_SIZE = 32;
 
+/// Currently only the ML-DSA precompiled contracts are checked: false for their addresses while
+/// MlDsaPrecompilePatch is off, true for any other address.
+bool isPrecompiledEnabledAtTimestamp( Address const& _address, time_t _committedBlockTimestamp );
+
+/// @throws unless ML-DSA functions and their patch-gated addresses are bound only to each other
+/// and leave the price to the code.
+void checkMlDsaPrecompiledBinding(
+    std::string const& _name, Address const& _address, bool _linearPrice );
+
+/// @throws if a patch has a timestamp while a precompiled contract it enables is not bound.
+/// Currently only the ML-DSA precompiled contracts are checked.
+void checkPatchGatedPrecompiledsAreBound( ChainOperationParams const& _chainParams );
+
 }  // namespace eth
 }  // namespace dev

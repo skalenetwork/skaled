@@ -228,6 +228,24 @@
                 },
                 "startingBlock": "0x0"
             }
+        },
+        "0x0000000000000000000000000000000000001012": {
+            "precompiled": {
+                "name": "verifyMLDSA44",
+                "startingBlock": "0x0"
+            }
+        },
+        "0x0000000000000000000000000000000000001013": {
+            "precompiled": {
+                "name": "verifyMLDSA65",
+                "startingBlock": "0x0"
+            }
+        },
+        "0x0000000000000000000000000000000000001014": {
+            "precompiled": {
+                "name": "verifyMLDSA87",
+                "startingBlock": "0x0"
+            }
         }
     },
     "skaleConfig": {
@@ -334,6 +352,7 @@
             "flexibleDeploymentPatchTimestamp": 1721826000,
             "verifyBlsSyncPatchTimestamp": 1721829600,
             "externalGasPatchTimestamp": 1727712000,
+            "mlDsaPrecompilePatchTimestamp": 1,
             "emptyBlockIntervalMs": 1000
         }
     }
