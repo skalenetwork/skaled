@@ -1,0 +1,7 @@
+# Overlay for a skaled built with HISTORIC_STATE: only the tests that need historic state.
+
+[eip_tests]
+eips = ["2929-historic"]
+
+[execution_specs]
+enabled = false

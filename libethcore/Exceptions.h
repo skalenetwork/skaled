@@ -48,6 +48,7 @@ using errinfo_txHash = boost::error_info< struct tag_txHash, h256 >;
 
 DEV_SIMPLE_EXCEPTION( OutOfGasBase );
 DEV_SIMPLE_EXCEPTION( OutOfGasIntrinsic );
+DEV_SIMPLE_EXCEPTION( InitcodeSizeExceeded );
 DEV_SIMPLE_EXCEPTION( NotEnoughAvailableSpace );
 DEV_SIMPLE_EXCEPTION( NotEnoughCash );
 DEV_SIMPLE_EXCEPTION( GasPriceTooLow );

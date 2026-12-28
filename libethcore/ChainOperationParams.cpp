@@ -103,6 +103,8 @@ EVMSchedule const ChainOperationParams::makeEvmSchedule(
         result = BerlinForkPatch::makeSchedule( result );
     if ( LondonForkPatch::isEnabledWhen( _committedBlockTimestamp ) )
         result = LondonForkPatch::makeSchedule( result );
+    if ( ShanghaiForkPatch::isEnabledWhen( _committedBlockTimestamp ) )
+        result = ShanghaiForkPatch::makeSchedule( result );
 
 #ifdef FAIR
     if ( BlockRewardsActivationPatch::isEnabled( chainID ) )

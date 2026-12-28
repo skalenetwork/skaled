@@ -178,6 +178,13 @@ void SealEngineFace::verifyTransaction( ChainOperationParams const& _chainParams
     eth::EVMSchedule const& schedule =
         _chainParams.makeEvmSchedule( _committedBlockTimestamp, _header.number() );
 
+    // EIP-3860: a contract-creation transaction whose initcode is over the limit is invalid
+    if ( ( _ir & ImportRequirements::TransactionBasic ) && _t.isCreation() &&
+         _t.data().size() > schedule.maxInitcodeSize )
+        BOOST_THROW_EXCEPTION( InitcodeSizeExceeded() << RequirementError(
+                                   static_cast< bigint >( schedule.maxInitcodeSize ),
+                                   static_cast< bigint >( _t.data().size() ) ) );
+
     // Pre calculate the gas needed for execution
     if ( ( _ir & ImportRequirements::TransactionBasic ) && _t.baseGasRequired( schedule ) > gas )
         BOOST_THROW_EXCEPTION( OutOfGasIntrinsic() << RequirementError(

@@ -342,7 +342,7 @@ bool Executive::execute() {
             m_newAddress =
                 right160( sha3( rlpList( m_t.sender(), m_s.getNonce( m_t.sender() ) ) ) );
         }
-        initAccessSets();
+        initAccessSets( schedule );
     }
 
     bool result;
@@ -356,8 +356,12 @@ bool Executive::execute() {
     return result;
 }
 
-void Executive::initAccessSets() {
+void Executive::initAccessSets( EVMSchedule const& _schedule ) {
     m_accessSets->accessedAddresses.insert( m_t.sender() );
+
+    // EIP-3651: the block author (COINBASE) starts warm
+    if ( _schedule.warmCoinbase )
+        m_accessSets->accessedAddresses.insert( m_envInfo.author() );
     if ( !m_t.isCreation() ) {
 #ifdef BITE
         m_accessSets->accessedAddresses.insert( m_t.decryptedTo() );

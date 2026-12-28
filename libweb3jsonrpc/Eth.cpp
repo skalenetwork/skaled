@@ -589,6 +589,8 @@ string Eth::eth_estimateGas( Json::Value const& _json ) {
         throw error;
     } catch ( jsonrpc::JsonRpcException& error ) {
         throw error;
+    } catch ( InitcodeSizeExceeded const& ) {
+        throw JsonRpcException( exceptionToErrorMessage() );
     } catch ( ... ) {
         BOOST_THROW_EXCEPTION( JsonRpcException( Errors::ERROR_RPC_INVALID_PARAMS ) );
     }
@@ -1034,7 +1036,12 @@ Json::Value Eth::eth_createAccessList(
     setTransactionDefaults( t );
 
     int64_t gas = static_cast< int64_t >( t.gas );
-    auto executionResult = client()->estimateGas( t.from, t.value, t.to, t.data, gas, t.gasPrice );
+    std::pair< u256, ExecutionResult > executionResult;
+    try {
+        executionResult = client()->estimateGas( t.from, t.value, t.to, t.data, gas, t.gasPrice );
+    } catch ( InitcodeSizeExceeded const& ) {
+        throw JsonRpcException( exceptionToErrorMessage() );
+    }
 
     auto result = Json::Value( Json::objectValue );
     result["accessList"] = Json::Value( Json::arrayValue );
@@ -1210,6 +1217,8 @@ string dev::rpc::exceptionToErrorMessage() {
         ret =
             "Transaction gas amount is less than the intrinsic gas amount for this transaction "
             "type.";
+    } catch ( InitcodeSizeExceeded const& ) {
+        ret = "Max initcode size exceeded.";
     } catch ( BlockGasLimitReached const& ) {
         ret = "Block gas limit reached.";
     } catch ( InvalidNonce const& ) {

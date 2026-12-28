@@ -67,8 +67,9 @@ snapshotIntervalSec               = 0
 emptyBlockIntervalMs              = 2000
 
 # --------------------------------------------------------------------------
-# Paris timestamp injected only when the primary is restarted on the current
-# binary.  It must be in the future at upgrade time so the suite can produce:
+# Paris and Shanghai timestamps injected only when the primary is restarted on
+# the current binary.  They must be in the future at upgrade time so the suite
+# can produce:
 #   1. London-binary pre-upgrade workload
 #   2. current-binary pre-Paris workload
 #   3. current-binary post-Paris workload
@@ -78,6 +79,9 @@ emptyBlockIntervalMs              = 2000
 # --------------------------------------------------------------------------
 [hardfork_compat.patches]
 parisForkPatchTimestamp = "now+90s"
+# Shanghai activates with Paris, so the sync replay below crosses that switch
+# too. An older binary refuses to start with an unknown *PatchTimestamp key.
+shanghaiForkPatchTimestamp = "now+90s"
 
 # --------------------------------------------------------------------------
 # Timeouts
