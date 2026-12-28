@@ -1259,6 +1259,8 @@ std::pair< ExecutionResult, TransactionReceipt > State::execute( EnvInfo const& 
         resetStorageChanges();
 #endif
         m_cache.clear();
+        m_deletedAccounts.clear();
+        m_clearedStorage.clear();
         break;
     case Permanence::Committed:
     case Permanence::BlockCommitted: {

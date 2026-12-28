@@ -53,6 +53,8 @@ bytes const c_contractCode = fromHex( "3415600657005b33ff" );
 bytes const c_factoryCode = fromHex( "36600060003760003660006000f500" );
 // SSTORE(3, SLOAD(1)) SSTORE(2, 7), then deploys c_contractCode
 bytes const c_initcode = fromHex( "6001546003556007600255683415600657005b33ff60005260096017f3" );
+// SSTORE(2, 7), then deploys c_contractCode
+bytes const c_freshInitcode = fromHex( "6007600255683415600657005b33ff60005260096017f3" );
 
 // Restores the default SchainPatch parameters (every patch disabled) when a test ends.
 struct SchainPatchGuard {
@@ -140,14 +142,14 @@ public:
         m_chain.setGenesis( genesis() );
     }
 
-    // Activates the patches of a chain that commits the state once per block, and the fix if
-    // _fixed.
-    void activatePatches( bool _fixed, bool _storageDestruction = true ) {
+    // Activates the patches of a chain that commits the state once per block, and the fix at
+    // _fixTimestamp if _fixed.
+    void activatePatches( bool _fixed, bool _storageDestruction = true, time_t _fixTimestamp = 1 ) {
         m_chainParams.setPatchTimestamps( { { SchainPatchEnum::ContractStorageZeroValuePatch, 1 },
             { SchainPatchEnum::ContractStoragePatch, 1 },
             { SchainPatchEnum::StorageDestructionPatch, _storageDestruction ? 1 : 0 },
             { SchainPatchEnum::SingleStateCommitPerBlockPatch, 1 },
-            { SchainPatchEnum::SingleCommitSelfDestructPatch, _fixed ? 1 : 0 } } );
+            { SchainPatchEnum::SingleCommitSelfDestructPatch, _fixed ? _fixTimestamp : 0 } } );
         SchainPatch::init( m_chainParams );
         SchainPatch::useLatestBlockTimestamp( 1 );
     }
@@ -205,6 +207,7 @@ public:
     KeyPair const m_sender{ KeyPair::create() };
     Address const m_factory{ 0xfac };
     Address const m_contract{ create2Address( m_factory, c_initcode ) };
+    Address const m_freshContract{ create2Address( m_factory, c_freshInitcode ) };
     u256 m_nonce = 0;
     TestChain m_chain{ m_chainParams };
 };
@@ -284,6 +287,44 @@ BOOST_FIXTURE_TEST_CASE( rolledBackChangeDoesNotRestoreDestroyedContract, SelfDe
     BOOST_CHECK( !state.addressInUse( m_contract ) );
 
     m_chain.commitBlock();
+    BOOST_CHECK( !m_chain.committed().addressInUse( m_contract ) );
+}
+
+// The address is not in the DB when the block commit deletes it
+BOOST_FIXTURE_TEST_CASE( contractCreatedAndDestroyedInBlockIsNotCommitted, SelfDestructFixture ) {
+    BOOST_REQUIRE( !m_chain.state().addressInUse( m_freshContract ) );
+    m_chain.execute( transaction( m_factory, 0, c_freshInitcode ), Permanence::BlockCommitted );
+    BOOST_CHECK_EQUAL( m_chain.state().storage( m_freshContract, 2 ), 7 );
+    m_chain.execute( transaction( m_freshContract, 0 ), Permanence::BlockCommitted );
+    m_chain.commitBlock();
+
+    State state = m_chain.committed();
+    BOOST_CHECK( !state.addressInUse( m_freshContract ) );
+    BOOST_CHECK( state.storage( m_freshContract ).empty() );
+#ifdef HISTORIC_STATE
+    BOOST_CHECK( !state.mutableHistoricState().addressInUse( m_freshContract ) );
+#endif
+}
+
+BOOST_FIXTURE_TEST_CASE( revertedExecutionForgetsDestroyedContract, SelfDestructFixture ) {
+    m_chain.execute( destroyContract(), Permanence::BlockCommitted );
+    State& state = m_chain.state();
+    BOOST_REQUIRE( !state.addressInUse( m_contract ) );
+
+    // Drops the changes of the block, so the contract is the one in the DB again
+    m_chain.execute( sendToContract(), Permanence::Reverted );
+    BOOST_CHECK( state.addressInUse( m_contract ) );
+    BOOST_CHECK_EQUAL( state.balance( m_contract ), 5 );
+    BOOST_CHECK_EQUAL( state.storage( m_contract, 1 ), 0x42 );
+}
+
+// The block after which the patch activates still deletes what is put at a destroyed address
+BOOST_FIXTURE_TEST_CASE( patchIsInactiveBeforeItsTimestamp, SelfDestructFixture ) {
+    activatePatches( true, true, 2 );
+    m_chain.execute( destroyContract(), Permanence::BlockCommitted );
+    m_chain.execute( sendToContract(), Permanence::BlockCommitted );
+    m_chain.commitBlock();
+
     BOOST_CHECK( !m_chain.committed().addressInUse( m_contract ) );
 }
 

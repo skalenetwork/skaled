@@ -661,6 +661,7 @@ std::pair< ExecutionResult, TransactionReceipt > HistoricState::execute(
     switch ( _p ) {
     case skale::Permanence::Reverted:
         m_cache.clear();
+        m_deletedAccounts.clear();
         break;
     case skale::Permanence::Committed:
     case skale::Permanence::BlockCommitted:
