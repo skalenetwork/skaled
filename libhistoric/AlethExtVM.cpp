@@ -128,6 +128,7 @@ CallResult AlethExtVM::call( CallParameters& _p ) {
         m_txnIndex
 #endif
     };
+    e.setAccessSets( accessSets );
     if ( !e.call( _p, gasPrice, origin ) ) {
         go( depth, e, _p.onOp );
         e.accrueSubState( sub );
@@ -151,12 +152,23 @@ void AlethExtVM::setStore( u256 _n, u256 _v ) {
 
 CreateResult AlethExtVM::create( u256 _endowment, u256& io_gas, bytesConstRef _code,
     Instruction _op, u256 _salt, OnOpFunc const& _onOp ) {
+    if ( evmSchedule().eip2929Mode ) {
+        // EIP-2929: the new address stays warm even if the creation fails, as in ExtVM::create
+        Address const createdAddress =
+            _op == Instruction::CREATE ?
+                right160( sha3( rlpList( myAddress, m_s.getNonce( myAddress ) ) ) ) :
+                right160( sha3(
+                    bytes{ 0xff } + myAddress.asBytes() + toBigEndian( _salt ) + sha3( _code ) ) );
+        accessAccount( createdAddress );
+    }
+
     AlethExecutive e{ m_s, envInfo(), m_chainParams, depth + 1
 #ifdef BITE
         ,
         m_txnIndex
 #endif
     };
+    e.setAccessSets( accessSets );
     bool result = false;
     if ( _op == Instruction::CREATE )
         result = e.createOpcode( myAddress, _endowment, gasPrice, io_gas, _code, origin );

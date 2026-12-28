@@ -932,6 +932,116 @@ def test_eip_2929_revert(
 
 
 # ---------------------------------------------------------------------------
+# EIP-2929 / EIP-2930: an archive node replays past transactions with the gas they used
+# ---------------------------------------------------------------------------
+
+def _trace_gas(w3: Web3, tx_hash) -> Optional[int]:
+    """Gas that debug_traceTransaction reports; None if the node has no tracing API."""
+    resp = w3.provider.make_request("debug_traceTransaction", [Web3.to_hex(tx_hash), {}])
+    error = resp.get("error")
+    if error:
+        if error.get("code") == -32601:  # method not found
+            return None
+        raise RuntimeError(f"debug_traceTransaction failed: {error}")
+    return _as_int(resp["result"]["gas"])
+
+
+def test_eip_2929_historic_gas(
+    w3: Web3, deployer: LocalAccount, sol_dir: str, gas_limit: int = 3_000_000
+) -> EIPTestResult:
+    """
+    An archive (historic) skaled re-executes past transactions for debug_traceTransaction
+    and for eth_call at a past block.  It must charge the warm and cold access gas that the
+    block producer charged, with every fork patch of this suite active.
+
+    Test:
+    1. Mine three transactions:
+       - legacy: measureSlotCostAfterRevert() — cold SLOADs and a reverted sub-call
+       - type 1: the same call with slot1 in the access list (EIP-2930)
+       - legacy: measureColdVsWarmBalance(miner) — COINBASE starts warm from Shanghai (EIP-3651)
+    2. Assert debug_traceTransaction reports the gasUsed of each receipt.
+    3. Assert eth_call at the past block returns what eth_call on "latest" returns.
+
+    A node without the tracing API (non-historic skaled) is not checked.
+    """
+    logger.info("=== EIP-2929 historic gas test ===")
+    revert_abi, revert_bytecode = _load_artifact(sol_dir, "EIP2929RevertTest")
+    revert_addr = _deploy_contract(w3, deployer, revert_abi, revert_bytecode, gas_limit)
+    revert_test = w3.eth.contract(address=revert_addr, abi=revert_abi)
+    access_abi, access_bytecode = _load_artifact(sol_dir, "EIP2929Test")
+    access_addr = _deploy_contract(w3, deployer, access_abi, access_bytecode, gas_limit)
+    access_test = w3.eth.contract(address=access_addr, abi=access_abi)
+
+    def send(call, extra: Optional[dict] = None) -> dict:
+        tx = call.build_transaction({
+            "from": deployer.address,
+            "gas": gas_limit,
+            "gasPrice": w3.eth.gas_price,
+            "chainId": w3.eth.chain_id,
+            **(extra or {}),
+        })
+        return _send_tx(w3, deployer, tx)
+
+    slot_costs = revert_test.functions.measureSlotCostAfterRevert()
+    receipts = {"legacy": send(slot_costs)}
+    if _trace_gas(w3, receipts["legacy"]["transactionHash"]) is None:
+        return EIPTestResult(
+            eip="2929-historic",
+            passed=True,
+            message="Not checked: the node has no tracing API (not a historic build)",
+        )
+
+    slot1_key = "0x" + (1).to_bytes(32, "big").hex()
+    receipts["access-list"] = send(
+        slot_costs,
+        {"type": 1, "accessList": [{"address": revert_addr, "storageKeys": [slot1_key]}]},
+    )
+    miner = w3.eth.get_block("latest")["miner"]
+    miner_balance = access_test.functions.measureColdVsWarmBalance(miner)
+    receipts["coinbase"] = send(miner_balance)
+
+    # A block is served from the archive only once a later block exists.
+    past_block = receipts["coinbase"]["blockNumber"]
+    _send_tx(w3, deployer, {"to": deployer.address, "value": 0, "gas": 21_000})
+
+    errors = []
+    details = {"revert_contract": revert_addr, "access_contract": access_addr, "miner": miner}
+    for label, receipt in receipts.items():
+        traced = _trace_gas(w3, receipt["transactionHash"])
+        details[f"{label}_gas_used"] = receipt["gasUsed"]
+        details[f"{label}_trace_gas"] = traced
+        logger.info("%s: receipt gasUsed=%d, trace gas=%s", label, receipt["gasUsed"], traced)
+        if receipt["status"] != 1:
+            errors.append(f"{label} transaction reverted")
+        elif traced != receipt["gasUsed"]:
+            errors.append(f"{label}: trace gas {traced} != receipt gasUsed {receipt['gasUsed']}")
+
+    for label, call in (("slot costs", slot_costs), ("miner balance costs", miner_balance)):
+        latest = call.call()
+        past = call.call(block_identifier=past_block)
+        details[f"{label} latest"] = list(latest)
+        details[f"{label} past"] = list(past)
+        logger.info("%s: latest=%s, at block %d=%s", label, latest, past_block, past)
+        if past != latest:
+            errors.append(f"{label}: eth_call at block {past_block} gave {past}, latest {latest}")
+
+    if errors:
+        return EIPTestResult(
+            eip="2929-historic", passed=False, message="; ".join(errors), details=details
+        )
+    return EIPTestResult(
+        eip="2929-historic",
+        passed=True,
+        message=(
+            "Trace gas equals receipt gasUsed for "
+            + ", ".join(f"{label}={r['gasUsed']}" for label, r in receipts.items())
+            + f"; eth_call at block {past_block} matches latest"
+        ),
+        details=details,
+    )
+
+
+# ---------------------------------------------------------------------------
 # EIP-2930: access list produces measurable gas saving
 # ---------------------------------------------------------------------------
 
@@ -2431,6 +2541,7 @@ EIP_TEST_MAP = {
     "2929-create-warm":   test_eip_2929_create_warms_address,
     "2929-create-revert": test_eip_2929_create_revert_preserves_address,
     "2929-create-cold":   test_eip_2929_create_aborted_stays_cold,
+    "2929-historic":    test_eip_2929_historic_gas,
     "2930":             test_eip_2930,
     "2930-gas-saving":  test_eip_2930_access_list_gas_saving,
     "2930-duplicates":  test_eip_2930_duplicate_items_charged,
@@ -2457,7 +2568,7 @@ EIP_TEST_MAP = {
 
 ALL_EIPS = [
     "2929", "2929-revert", "2929-sstore", "2929-extcode", "2929-create-warm", "2929-create-revert",
-    "2929-create-cold",
+    "2929-create-cold", "2929-historic",
     "2930", "2930-gas-saving", "2930-duplicates",
     "2718-type2",
     "2565", "2565-formula", "2565-zero-exp",

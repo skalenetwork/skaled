@@ -8,6 +8,7 @@ test suite (a subdirectory with a suite.py).
 Usage:
   python3 run.py [--config run.toml] [--suite bite-compat]
   python3 run.py [--config run.toml] [--suite hardfork-support]
+  python3 run.py [--config run.toml] [--suite hardfork-support] [--overlay hardfork-support/historic.toml]
 
 Steps:
   0. Launch SGX wallet        (optional — suites that need SGX)
@@ -948,6 +949,8 @@ def main():
                         help="Path to run.toml")
     parser.add_argument("--suite", default=None,
                         help="Override suite name from config")
+    parser.add_argument("--overlay", default=None,
+                        help="TOML file merged on top of the suite config")
     args = parser.parse_args()
 
     logging.basicConfig(
@@ -963,6 +966,9 @@ def main():
     # Load and deep-merge per-suite config (overrides base config).
     suite_cfg = load_suite_config(suite_name)
     cfg = _merge_dicts(cfg, suite_cfg)
+    if args.overlay:
+        logger.info("Loading overlay config: %s", args.overlay)
+        cfg = _merge_dicts(cfg, load_config(args.overlay))
 
     env_type = cfg["type"]["env_type"]
     logger.info("Suite: %s | Environment: %s", suite_name, env_type)
