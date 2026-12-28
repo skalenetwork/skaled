@@ -12,7 +12,7 @@ inputs:
   bite2_suites:
     required: false
     default: "false"
-    description: "include BITE2TransactionQueueSuite (true | false)"
+    description: "include the BITE2-only suites (true | false)"
 
 runs:
   using: composite
@@ -55,7 +55,7 @@ runs:
         )
 
         if [[ "${{ inputs.bite2_suites }}" == "true" ]]; then
-          TEST_SUITES+=(BITE2TransactionQueueSuite)
+          TEST_SUITES+=(BITE2TransactionQueueSuite DecryptedTransactionsRekeySuite)
         fi
 
         if [[ "${{ inputs.verbosity }}" == "1" ]]; then
