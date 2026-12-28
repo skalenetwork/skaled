@@ -12,6 +12,10 @@ inputs:
     required: false
     default: ""
     description: "Optional pre-built skaled binary path to inject into run.toml"
+  overlay:
+    required: false
+    default: ""
+    description: "Optional TOML file merged on top of the suite config (relative to test/api-tests)"
 
 runs:
   using: composite
@@ -63,10 +67,13 @@ runs:
 
     - name: Run API test suite
       shell: bash
+      env:
+        OVERLAY: ${{ inputs.overlay }}
       run: |
         set -euo pipefail
         cd test/api-tests
-        if ! uv run --locked --project . run.py --config run.toml --suite "${{ inputs.suite }}"; then
+        if ! uv run --locked --project . run.py --config run.toml --suite "${{ inputs.suite }}" \
+            ${OVERLAY:+--overlay "${OVERLAY}"}; then
           echo "::error::Test execution failed"
           for log_dir in logs */logs; do
             [ -d "${log_dir}" ] || continue

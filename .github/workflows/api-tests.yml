@@ -133,3 +133,21 @@ jobs:
           build_skaled: "false"
         env:
           FUNC_TEST_PRIVATE_KEY: ${{ secrets.FUNC_TEST_PRIVATE_KEY }}
+
+      - name: Build historic skaled
+        uses: ./.github/actions/cmake-build
+        with:
+          build_dir: build_historic
+          cmake_build_type: ${{ env.CMAKE_BUILD_TYPE }}
+          cmake_args: "-DHISTORIC_STATE=1"
+          make_target: skaled
+
+      - name: API tests (hardfork-support, historic)
+        uses: ./.github/actions/api-tests-run
+        with:
+          suite: hardfork-support
+          overlay: hardfork-support/historic.toml
+          skaled_binary: build_historic/skaled/skaled
+          build_skaled: "false"
+        env:
+          FUNC_TEST_PRIVATE_KEY: ${{ secrets.FUNC_TEST_PRIVATE_KEY }}
