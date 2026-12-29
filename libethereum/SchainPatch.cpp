@@ -66,6 +66,8 @@ SchainPatchEnum getEnumForPatchName( const std::string& _patchName ) {
         return SchainPatchEnum::MlDsaPrecompilePatch;
     else if ( _patchName == "ShanghaiForkPatch" )
         return SchainPatchEnum::ShanghaiForkPatch;
+    else if ( _patchName == "BinaryBlockHeaderPatch" )
+        return SchainPatchEnum::BinaryBlockHeaderPatch;
 #ifdef BITE
     else if ( _patchName == "BITE2Patch" || _patchName == "Bite2Patch" )
         return SchainPatchEnum::Bite2Patch;
@@ -136,6 +138,8 @@ std::string getPatchNameForEnum( SchainPatchEnum _enumValue ) {
         return "MlDsaPrecompilePatch";
     case SchainPatchEnum::ShanghaiForkPatch:
         return "ShanghaiForkPatch";
+    case SchainPatchEnum::BinaryBlockHeaderPatch:
+        return "BinaryBlockHeaderPatch";
 #ifdef BITE
     case SchainPatchEnum::Bite2Patch:
         return "Bite2Patch";
@@ -168,7 +172,7 @@ const std::unordered_set< SchainPatchEnum > SchainPatch::preEnabledForFAIR = {
 };
 const std::unordered_set< SchainPatchEnum > SchainPatch::preDisabledForFAIR = {
     SchainPatchEnum::RevertableFSPatch, SchainPatchEnum::FlexibleDeploymentPatch,
-    SchainPatchEnum::ExternalGasPatch
+    SchainPatchEnum::ExternalGasPatch, SchainPatchEnum::BinaryBlockHeaderPatch
 };
 #endif
 
