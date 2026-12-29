@@ -2423,6 +2423,41 @@ BOOST_AUTO_TEST_CASE( call_with_error ) {
     }
 }
 
+// A contract can claim any length for the message that it reverts with
+BOOST_AUTO_TEST_CASE( revert_message_with_false_length ) {
+    JsonRpcFixture fixture;
+    dev::eth::simulateMining( *( fixture.client ), 1 );
+
+    // Error(string) with the text "test" and length 0x10000000
+    const string message =
+        "08c379a0"
+        "0000000000000000000000000000000000000000000000000000000000000020"
+        "0000000000000000000000000000000000000000000000000000000010000000"
+        "7465737400000000000000000000000000000000000000000000000000000000";
+    // PUSH1 100, PUSH1 12, PUSH1 0, CODECOPY, PUSH1 100, PUSH1 0, REVERT, and the message
+    const string code = "0x6064600c60003960646000fd" + message;
+
+    Json::Value create;
+    create["from"] = toJS( fixture.coinbase.address() );
+    create["data"] = code;
+    create["gas"] = "180000";
+
+    auto isRevertWithText = [&message]( jsonrpc::JsonRpcException const& ex ) {
+        return ex.GetCode() == 3 && ex.GetMessage() == "test" &&
+               ex.GetData().asString() == "0x" + message;
+    };
+    BOOST_REQUIRE_EXCEPTION( fixture.rpcClient->eth_call( create, "latest" ),
+        jsonrpc::JsonRpcException, isRevertWithText );
+    BOOST_REQUIRE_EXCEPTION( fixture.rpcClient->eth_estimateGas( create, "latest" ),
+        jsonrpc::JsonRpcException, isRevertWithText );
+
+    string txHash = fixture.rpcClient->eth_sendTransaction( create );
+    dev::eth::mineTransaction( *( fixture.client ), 1 );
+    Json::Value receipt = fixture.rpcClient->eth_getTransactionReceipt( txHash );
+    BOOST_REQUIRE_EQUAL( receipt["status"].asString(), "0x0" );
+    BOOST_REQUIRE_EQUAL( receipt["revertReason"].asString(), "test" );
+}
+
 #ifndef FAIR  // eth_call gasPrice 0 < London baseFee in FAIR builds (London always active)
 BOOST_AUTO_TEST_CASE( eth_call_create ) {
     JsonRpcFixture fixture;
