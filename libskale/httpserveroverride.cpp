@@ -74,6 +74,7 @@
 #include <boost/exception/diagnostic_information.hpp>
 
 #include <skutils/eth_utils.h>
+#include <skutils/json_limits.h>
 #include <skutils/multithreading.h>
 #include <skutils/network.h>
 #include <skutils/task_performance.h>
@@ -503,6 +504,24 @@ void SkaleWsPeer::onMessage( const std::string& msg, skutils::ws::opcv eOpCode )
             << " got binary message and will try to interpret it as text: " << msg;
     }
     skutils::retain_release_ptr< SkaleWsPeer > pThis = this;
+    // must be checked before any parsing: the JSON documents built below are copied and
+    // serialized recursively
+    if ( skutils::json_limits::nesting_depth_exceeds( msg ) ) {
+        std::string e = "Bad JSON RPC request: JSON is nested deeper than " +
+                        std::to_string( skutils::json_limits::MAX_NESTING_DEPTH ) + " levels";
+        BOOST_LOG( m_loggerError ) << pThis->getRelay().nfoGetSchemeUC() + "/" +
+                                          std::to_string( pThis->getRelay().serverIndex() ) +
+                                          "/ERR " + pThis->desc() + " " + e;
+        json joErrorObj;
+        joErrorObj["code"] = -32600;
+        joErrorObj["message"] = e;
+        json joErrorResponse;
+        joErrorResponse["jsonrpc"] = "2.0";
+        joErrorResponse["id"] = nullptr;
+        joErrorResponse["error"] = joErrorObj;
+        pThis.get_unconst()->sendMessage( joErrorResponse.dump() );
+        return;
+    }
     nlohmann::json jarrRequest;
     std::string strMethod;
     nlohmann::json joID = "-1";

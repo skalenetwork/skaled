@@ -5,6 +5,7 @@
 #include <libethereum/BlockChain.h>
 #include <libethereum/ChainParams.h>
 #include <libskale/httpserveroverride.h>
+#include <skutils/json_limits.h>
 #include <test/tools/libtestutils/FixedClient.h>
 
 #include <boost/log/utility/setup/console.hpp>
@@ -124,6 +125,26 @@ BOOST_AUTO_TEST_CASE( answer_with_invalid_utf8_becomes_an_error ) {
     BOOST_REQUIRE_EQUAL( batchAnswer.size(), 2 );
     for ( const json& part : batchAnswer )
         BOOST_CHECK_EQUAL( part["error"]["code"].get< int >(), -32000 );
+}
+
+BOOST_AUTO_TEST_CASE( deeply_nested_json_is_rejected ) {
+    const size_t maxDepth = skutils::json_limits::MAX_NESTING_DEPTH;
+    auto nested = []( size_t depth ) { return string( depth, '[' ) + string( depth, ']' ); };
+    BOOST_REQUIRE( relay.start( &server ) );
+    RawWsClient client( port );
+
+    // as a batch, and inside the parameters of a single request
+    const string tooDeepRequests[] = { nested( maxDepth + 1 ), nested( 100000 ),
+        R"({"jsonrpc":"2.0","id":7,"method":"eth_test","params":)" + nested( 100000 ) + "}" };
+    for ( const string& request : tooDeepRequests ) {
+        const json answer = ask( client, request );
+        BOOST_CHECK( answer.at( "id" ).is_null() );
+        BOOST_CHECK_EQUAL( answer.at( "error" ).at( "code" ).get< int >(), -32600 );
+    }
+    // the deepest allowed nesting is refused as any other bad request
+    const json error = ask( client, nested( maxDepth ) )["error"];
+    BOOST_CHECK_EQUAL( error["code"].get< int >(), -32000 );
+    requireServing( client );
 }
 
 BOOST_AUTO_TEST_CASE( exception_in_message_handler_closes_only_its_connection ) {

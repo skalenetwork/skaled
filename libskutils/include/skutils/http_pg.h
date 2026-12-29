@@ -72,7 +72,10 @@ public:
 
 private:
     void sendHttpResponse( bool isBinary, const std::vector< uint8_t >& vecBytes,
-        const std::string& jsonString ) noexcept;
+        const std::string& jsonString, uint16_t httpStatus = 200,
+        const char* httpStatusText = "OK" ) noexcept;
+    // answers with status 400 and a JSON RPC "invalid request" error
+    void rejectRequest( const std::string& message ) noexcept;
 
     skutils::result_of_http_request_rapid createRapidJsonError(
         int code, const std::string& id, const std::string& message ) noexcept;

@@ -17,6 +17,7 @@ add_library( skutils STATIC
     ./src/eth_utils.cpp             ./include/skutils/eth_utils.h
     ./src/http.cpp                  ./include/skutils/http.h
     ./src/http_pg.cpp               ./include/skutils/http_pg.h
+                                    ./include/skutils/json_limits.h
     ./src/mail.cpp                  ./include/skutils/mail.h
                                     ./include/skutils/multifunction.h
     ./src/multithreading.cpp        ./include/skutils/multithreading.h

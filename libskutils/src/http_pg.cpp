@@ -14,6 +14,7 @@
 #pragma GCC diagnostic pop
 
 #include <skutils/console_colors.h>
+#include <skutils/json_limits.h>
 #include <skutils/multithreading.h>
 #include <skutils/rest_call.h>
 
@@ -159,6 +160,14 @@ void request_site::onEOM() noexcept {
     PG_LOG( m_strLogPrefix + __FUNCTION__ + " body size: " + to_string( m_strBody.size() ) );
     PG_LOG( m_strLogPrefix + __FUNCTION__ + " body content: " + m_strBody );
 
+    // must be checked before any parsing: the JSON documents built below are copied and
+    // serialized recursively
+    if ( skutils::json_limits::nesting_depth_exceeds( m_strBody ) ) {
+        rejectRequest( "JSON is nested deeper than " +
+                       to_string( skutils::json_limits::MAX_NESTING_DEPTH ) + " levels" );
+        return;
+    }
+
     try {
         nlohmann::json request = nlohmann::json::parse( m_strBody );
         string method = "";
@@ -292,10 +301,20 @@ void request_site::onError( proxygen::ProxygenError _err ) noexcept {
     delete this;
 }
 
+void request_site::rejectRequest( const std::string& message ) noexcept {
+    PG_LOG( m_strLogPrefix + "rejecting request: " + message );
+    nlohmann::json joAnswer;
+    joAnswer["jsonrpc"] = "2.0";
+    joAnswer["id"] = nullptr;
+    joAnswer["error"]["code"] = -32600;
+    joAnswer["error"]["message"] = message;
+    sendHttpResponse( false, {}, joAnswer.dump(), 400, "Bad Request" );
+}
+
 void request_site::sendHttpResponse( bool isBinary, const std::vector< uint8_t >& vecBytes,
-    const std::string& jsonString ) noexcept {
+    const std::string& jsonString, uint16_t httpStatus, const char* httpStatusText ) noexcept {
     proxygen::ResponseBuilder bldr( downstream_ );
-    bldr.status( 200, "OK" );
+    bldr.status( httpStatus, httpStatusText );
     bldr.header( "access-control-allow-origin", "*" );
 
     if ( isBinary ) {

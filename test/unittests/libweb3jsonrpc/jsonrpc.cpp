@@ -47,6 +47,7 @@
 #include <libethereum/ClientTest.h>
 #include <libethereum/SchainPatch.h>
 #include <libskale/httpserveroverride.h>
+#include <libskutils/include/skutils/json_limits.h>
 #include <libskutils/include/skutils/rest_call.h>
 #include <libweb3jsonrpc/AccountHolder.h>
 #include <libweb3jsonrpc/AdminEth.h>
@@ -2456,6 +2457,57 @@ BOOST_AUTO_TEST_CASE( revert_message_with_false_length ) {
     Json::Value receipt = fixture.rpcClient->eth_getTransactionReceipt( txHash );
     BOOST_REQUIRE_EQUAL( receipt["status"].asString(), "0x0" );
     BOOST_REQUIRE_EQUAL( receipt["revertReason"].asString(), "test" );
+}
+
+// Sends a request body as is and returns what the server answered. The HTTP client reports
+// every status other than 2xx as an exception whose message is the answer body.
+static string postRawHttp( JsonRpcFixture& fixture, const string& body, bool& isHttpError ) {
+    string answer;
+    isHttpError = false;
+    try {
+        fixture.httpClient->SendRPCMessage( body, answer );
+    } catch ( jsonrpc::JsonRpcException const& ex ) {
+        isHttpError = true;
+        answer = ex.GetMessage();
+    }
+    return answer;
+}
+
+// Nesting tens of thousands of levels deep overflows the stack of the thread handling a request
+BOOST_AUTO_TEST_CASE( deeply_nested_json_is_rejected ) {
+    JsonRpcFixture fixture;
+    const size_t maxDepth = skutils::json_limits::MAX_NESTING_DEPTH;
+    auto nested = []( size_t depth ) { return string( depth, '[' ) + string( depth, ']' ); };
+    bool isHttpError = false;
+
+    // as a batch, and inside the parameters of a single request, on both request paths
+    const vector< string > tooDeepRequests = { nested( 100000 ), nested( maxDepth + 1 ),
+        R"({"jsonrpc":"2.0","id":1,"method":"eth_getLogs","params":)" + nested( 100000 ) + "}",
+        R"({"jsonrpc":"2.0","id":1,"method":"eth_getBlockByNumber","params":)" +
+            nested( 100000 ) + "}" };
+    for ( const string& request : tooDeepRequests ) {
+        string answer = postRawHttp( fixture, request, isHttpError );
+        BOOST_REQUIRE( isHttpError );
+        BOOST_REQUIRE_MESSAGE( answer.find( "nested deeper" ) != string::npos, answer );
+        BOOST_REQUIRE_MESSAGE( answer.find( "-32600" ) != string::npos, answer );
+    }
+
+    // the deepest allowed nesting gets past the check and is refused as any other bad request
+    string answer = postRawHttp( fixture, nested( maxDepth ), isHttpError );
+    BOOST_REQUIRE( !isHttpError );
+    BOOST_REQUIRE_MESSAGE( answer.find( "nested deeper" ) == string::npos, answer );
+    BOOST_REQUIRE_MESSAGE( answer.find( "error" ) != string::npos, answer );
+
+    // brackets inside strings are data, not nesting
+    answer = postRawHttp( fixture,
+        R"({"jsonrpc":"2.0","id":1,"method":"web3_sha3","params":[")" + string( 1000, '[' ) +
+            R"("]})",
+        isHttpError );
+    BOOST_REQUIRE( !isHttpError );
+    BOOST_REQUIRE_MESSAGE( answer.find( "nested deeper" ) == string::npos, answer );
+
+    // and the server keeps working
+    BOOST_REQUIRE_NO_THROW( fixture.rpcClient->eth_blockNumber() );
 }
 
 #ifndef FAIR  // eth_call gasPrice 0 < London baseFee in FAIR builds (London always active)
