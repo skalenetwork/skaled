@@ -217,6 +217,13 @@ public:
 
 BOOST_FIXTURE_TEST_SUITE( SingleCommitSelfDestructTests, TestOutputHelperFixture )
 
+BOOST_AUTO_TEST_CASE( patchNameMapsBothWays ) {
+    BOOST_REQUIRE( getEnumForPatchName( "ProtocolHardeningV1Patch" ) ==
+                   SchainPatchEnum::ProtocolHardeningV1Patch );
+    BOOST_REQUIRE_EQUAL( getPatchNameForEnum( SchainPatchEnum::ProtocolHardeningV1Patch ),
+        "ProtocolHardeningV1Patch" );
+}
+
 #ifndef FAIR
 
 BOOST_FIXTURE_TEST_CASE( recreatedContractIsCommitted, SelfDestructFixture ) {
