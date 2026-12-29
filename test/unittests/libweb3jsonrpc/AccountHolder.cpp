@@ -21,8 +21,11 @@
  * @date 2015
  */
 
+#include <libdevcore/TransientDirectory.h>
+#include <libethcore/KeyManager.h>
 #include <libweb3jsonrpc/AccountHolder.h>
 #include <test/tools/libtesteth/TestOutputHelper.h>
+#include <boost/filesystem.hpp>
 #include <boost/test/unit_test.hpp>
 
 using namespace std;
@@ -71,6 +74,35 @@ BOOST_AUTO_TEST_CASE(
     // removing fails because it never existed
     BOOST_CHECK( !h.removeProxyAccount( secondID ) );
     BOOST_CHECK( h.removeProxyAccount( id ) );
+}
+
+// The authoriser may prompt on the console, so it must not be asked about unknown accounts
+BOOST_AUTO_TEST_CASE( UnknownAccountIsRefusedWithoutAskingForAuthorisation ) {
+    TransientDirectory tempDir;
+    boost::filesystem::create_directories( tempDir.path() + "/keys" );
+    KeyManager keyManager( tempDir.path(), tempDir.path() + "/keys" );
+
+    size_t cntAuthorisationRequests = 0;
+    SimpleAccountHolder h(
+        function< Interface*() >(),
+        []( Address ) -> string {
+            BOOST_FAIL( "Password input requested" );
+            return string();
+        },
+        keyManager, [&]( TransactionSkeleton const&, bool ) -> bool {
+            ++cntAuthorisationRequests;
+            return true;
+        } );
+
+    eth::TransactionSkeleton t;
+    t.from = Address( "abababababababababababababababababababab" );
+    BOOST_CHECK_THROW( h.authenticate( t ), UnknownAccount );
+    BOOST_CHECK_EQUAL( cntAuthorisationRequests, 0 );
+
+    // a proxy account is known to the node, so authorisation is asked for it as before
+    BOOST_REQUIRE( h.addProxyAccount( t.from ) != 0 );
+    BOOST_CHECK( h.authenticate( t ).first );
+    BOOST_CHECK_EQUAL( cntAuthorisationRequests, 1 );
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -14,6 +14,7 @@
 #pragma GCC diagnostic pop
 
 #include <skutils/console_colors.h>
+#include <skutils/json_limits.h>
 #include <skutils/multithreading.h>
 #include <skutils/rest_call.h>
 
@@ -131,13 +132,23 @@ void request_site::onRequest( std::unique_ptr< proxygen::HTTPMessage > _req ) no
 void request_site::onBody( std::unique_ptr< folly::IOBuf > _body ) noexcept {
     PG_LOG( m_strLogPrefix + m_httpMethod + " body query" );
 
-    if ( m_httpMethod == "OPTIONS" )
+    if ( m_httpMethod == "OPTIONS" || m_isRejected || !_body )
         return;
 
-    auto cnt = _body->computeChainDataLength();
-    auto pData = _body->data();
+    const size_t cnt = _body->computeChainDataLength();
+    const size_t maxBodySize = pg_max_body_size_get();
+    if ( maxBodySize > 0 && ( cnt > maxBodySize || m_strBody.size() > maxBodySize - cnt ) ) {
+        rejectRequest( 413, "Payload Too Large",
+            "request is larger than " + to_string( maxBodySize ) + " bytes" );
+        return;
+    }
 
-    m_strBody.insert( m_strBody.end(), pData, pData + cnt );
+    // the body can arrive as a chain of buffers, data() and length() describe one link only
+    const folly::IOBuf* pBuf = _body.get();
+    do {
+        m_strBody.append( reinterpret_cast< const char* >( pBuf->data() ), pBuf->length() );
+        pBuf = pBuf->next();
+    } while ( pBuf != _body.get() );
 
     PG_LOG( m_strLogPrefix + __FUNCTION__ + "part number " + to_string( m_bodyPartNumber ) );
 
@@ -155,9 +166,21 @@ void request_site::onEOM() noexcept {
         return;
     }
 
+    if ( m_isRejected )
+        return;  // the error answer was already sent from onBody()
+
     PG_LOG( m_strLogPrefix + __FUNCTION__ + " body part(s): " + to_string( m_bodyPartNumber ) );
     PG_LOG( m_strLogPrefix + __FUNCTION__ + " body size: " + to_string( m_strBody.size() ) );
     PG_LOG( m_strLogPrefix + __FUNCTION__ + " body content: " + m_strBody );
+
+    // must be checked before any parsing: the JSON documents built below are copied and
+    // serialized recursively
+    if ( skutils::json_limits::nesting_depth_exceeds( m_strBody ) ) {
+        rejectRequest( 400, "Bad Request",
+            "JSON is nested deeper than " +
+                to_string( skutils::json_limits::MAX_NESTING_DEPTH ) + " levels" );
+        return;
+    }
 
     try {
         nlohmann::json request = nlohmann::json::parse( m_strBody );
@@ -292,10 +315,33 @@ void request_site::onError( proxygen::ProxygenError _err ) noexcept {
     delete this;
 }
 
+void request_site::rejectRequest(
+    uint16_t httpStatus, const char* httpStatusText, const std::string& message ) noexcept {
+    m_isRejected = true;
+    std::string().swap( m_strBody );  // release what was accumulated so far
+    PG_LOG( m_strLogPrefix + "rejecting request: " + message );
+    std::string strAnswer;
+    try {
+        nlohmann::json joError = nlohmann::json::object();
+        joError["code"] = -32600;
+        joError["message"] = message;
+        nlohmann::json joAnswer = nlohmann::json::object();
+        joAnswer["jsonrpc"] = "2.0";
+        joAnswer["id"] = nullptr;
+        joAnswer["error"] = joError;
+        strAnswer = joAnswer.dump();
+    } catch ( ... ) {
+        strAnswer =
+            "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32600,\"message\":\"invalid "
+            "request\"}}";
+    }
+    sendHttpResponse( false, std::vector< uint8_t >(), strAnswer, httpStatus, httpStatusText );
+}
+
 void request_site::sendHttpResponse( bool isBinary, const std::vector< uint8_t >& vecBytes,
-    const std::string& jsonString ) noexcept {
+    const std::string& jsonString, uint16_t httpStatus, const char* httpStatusText ) noexcept {
     proxygen::ResponseBuilder bldr( downstream_ );
-    bldr.status( 200, "OK" );
+    bldr.status( httpStatus, httpStatusText );
     bldr.header( "access-control-allow-origin", "*" );
 
     if ( isBinary ) {
@@ -473,6 +519,16 @@ bool pg_logging_get() {
 
 void pg_logging_set( bool _isLoggingMode ) {
     g_pbLogging = _isLoggingMode;
+}
+
+static std::atomic_size_t g_maxBodySize{ skutils::json_limits::DEFAULT_MAX_REQUEST_SIZE };
+
+size_t pg_max_body_size_get() {
+    return g_maxBodySize;
+}
+
+void pg_max_body_size_set( size_t _maxBodySize ) {
+    g_maxBodySize = _maxBodySize;
 }
 
 wrapped_proxygen_server_handle pg_start( pg_on_request_handler_t _h,

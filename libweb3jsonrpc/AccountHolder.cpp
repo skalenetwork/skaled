@@ -102,6 +102,11 @@ AddressHash SimpleAccountHolder::realAccounts() const {
 }
 
 pair< bool, Secret > SimpleAccountHolder::authenticate( dev::eth::TransactionSkeleton const& _t ) {
+    // an account this node does not hold can never be authenticated: refuse it before asking for
+    // authorisation, which may prompt on the console
+    if ( !isRealAccount( _t.from ) && !isProxyAccount( _t.from ) )
+        BOOST_THROW_EXCEPTION( UnknownAccount() );
+
     pair< bool, Secret > ret;
     bool locked = true;
     if ( m_unlockedAccounts.count( _t.from ) ) {

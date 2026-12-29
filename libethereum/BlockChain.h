@@ -25,6 +25,7 @@
 
 #include <chrono>
 #include <deque>
+#include <functional>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -294,10 +295,19 @@ public:
         return blocksBlooms( chunkId( 0, _number / c_bloomIndexSize ) )
             .blooms[_number % c_bloomIndexSize];
     }
+    /// Tells if a bloom may belong to a block of interest. It must accept every bloom that
+    /// includes a bloom it accepts, because the upper index levels hold unions of block blooms.
+    using BloomPredicate = std::function< bool( LogBloom const& ) >;
+
+    /// @returns numbers of the blocks in [_earliest, _latest], in ascending order, whose bloom
+    /// and the index blooms above it are all accepted by _matches
+    std::vector< unsigned > withBlockBloom(
+        BloomPredicate const& _matches, unsigned _earliest, unsigned _latest ) const;
+    std::vector< unsigned > withBlockBloom( BloomPredicate const& _matches, unsigned _earliest,
+        unsigned _latest, unsigned _topLevel, unsigned _index ) const;
+    /// Same for the blocks whose bloom includes _b
     std::vector< unsigned > withBlockBloom(
         LogBloom const& _b, unsigned _earliest, unsigned _latest ) const;
-    std::vector< unsigned > withBlockBloom( LogBloom const& _b, unsigned _earliest,
-        unsigned _latest, unsigned _topLevel, unsigned _index ) const;
 
     /// Returns true if transaction is known. Thread-safe
     bool isKnownTransaction( h256 const& _transactionHash ) const {

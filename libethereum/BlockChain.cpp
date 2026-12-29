@@ -1606,6 +1606,12 @@ static inline unsigned ceilDiv( unsigned n, unsigned d ) {
 
 vector< unsigned > BlockChain::withBlockBloom(
     LogBloom const& _b, unsigned _earliest, unsigned _latest ) const {
+    return withBlockBloom(
+        [&_b]( LogBloom const& _bloom ) { return _bloom.contains( _b ); }, _earliest, _latest );
+}
+
+vector< unsigned > BlockChain::withBlockBloom(
+    BloomPredicate const& _matches, unsigned _earliest, unsigned _latest ) const {
     vector< unsigned > ret;
 
     // start from the top-level
@@ -1614,12 +1620,12 @@ vector< unsigned > BlockChain::withBlockBloom(
     // run through each of the top-level blockbloom blocks
     // TODO here should be another blockBlooms() filtering!?
     for ( unsigned index = _earliest / u; index <= _latest / u; ++index )  // 0
-        ret += withBlockBloom( _b, _earliest, _latest, c_bloomIndexLevels - 1, index );
+        ret += withBlockBloom( _matches, _earliest, _latest, c_bloomIndexLevels - 1, index );
 
     return ret;
 }
 
-vector< unsigned > BlockChain::withBlockBloom( LogBloom const& _b, unsigned _earliest,
+vector< unsigned > BlockChain::withBlockBloom( BloomPredicate const& _matches, unsigned _earliest,
     unsigned _latest, unsigned _level, unsigned _index ) const {
     // 14, 32, 1, 0
     // 14, 32, 0, 0
@@ -1649,11 +1655,11 @@ vector< unsigned > BlockChain::withBlockBloom( LogBloom const& _b, unsigned _ear
 
     BlocksBlooms bb = blocksBlooms( _level, _index );
     for ( unsigned o = obegin; o < oend; ++o )
-        if ( bb.blooms[o].contains( _b ) ) {
+        if ( _matches( bb.blooms[o] ) ) {
             // This level has something like what we want.
             if ( _level > 0 )
                 ret += withBlockBloom(
-                    _b, _earliest, _latest, _level - 1, o + _index * c_bloomIndexSize );
+                    _matches, _earliest, _latest, _level - 1, o + _index * c_bloomIndexSize );
             else
                 ret.push_back( o + _index * c_bloomIndexSize );
         }

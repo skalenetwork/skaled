@@ -1,6 +1,7 @@
 #include <libbatched-io/BatchedRotatingHistoricDbIO.h>
 #include <libdevcore/Common.h>
 #include <libdevcore/CommonIO.h>
+#include <libdevcore/LevelDBSnap.h>
 #include <libdevcore/Log.h>
 #include <libdevcore/ManuallyRotatingLevelDB.h>
 #include <libdevcore/RotatingHistoricState.h>
@@ -8,7 +9,11 @@
 #include <libdevcore/TransientDirectory.h>
 #include <test/tools/libtesteth/TestOutputHelper.h>
 #include <boost/test/unit_test.hpp>
+#include <atomic>
+#include <chrono>
 #include <filesystem>
+#include <thread>
+#include <vector>
 
 #include <skutils/console_colors.h>
 
@@ -91,6 +96,44 @@ BOOST_AUTO_TEST_CASE( ordinary_test ) {
     db::LevelDB leveldb( td.path() );
 
     test_leveldb( &leveldb );
+}
+
+// state reads take the last block snap while every block replaces it
+BOOST_AUTO_TEST_CASE( last_block_snap_read_while_snaps_are_created ) {
+    TransientDirectory td;
+    db::LevelDB leveldb( td.path() );
+    leveldb.insert( string( "key" ), string( "value" ) );
+    leveldb.createBlockSnap( 0 );
+
+    atomic_bool isStopping = false;
+    atomic_size_t cntReads = 0, cntBadReads = 0;
+    auto reader = [&]() {
+        uint64_t lastInstanceId = 0;
+        while ( !isStopping ) {
+            auto snap = leveldb.getLastBlockSnap();
+            if ( !snap || snap->isClosed() || snap->getInstanceId() < lastInstanceId ||
+                 leveldb.lookup( string( "key" ), snap ) != "value" )
+                ++cntBadReads;
+            else
+                lastInstanceId = snap->getInstanceId();
+            ++cntReads;
+        }
+    };
+    vector< thread > readers;
+    for ( int i = 0; i < 4; ++i )
+        readers.emplace_back( reader );
+
+    const auto deadline = chrono::steady_clock::now() + chrono::seconds( 2 );
+    uint64_t block = 1;
+    while ( chrono::steady_clock::now() < deadline )
+        leveldb.createBlockSnap( block++ );
+    isStopping = true;
+    for ( auto& t : readers )
+        t.join();
+
+    BOOST_TEST_MESSAGE( "snaps created: " << block << ", reads: " << cntReads );
+    BOOST_REQUIRE_GT( cntReads, 0 );
+    BOOST_REQUIRE_EQUAL( cntBadReads, 0 );
 }
 
 BOOST_AUTO_TEST_CASE( split_test ) {
