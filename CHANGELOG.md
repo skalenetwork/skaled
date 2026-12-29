@@ -8,10 +8,11 @@ Shanghai fork support; ML-DSA signature verification precompiled contracts.
 
 ### Breaking Changes
 
-| Patch Name           | Description                                                                                                                                                                                                 |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| MlDsaPrecompilePatch | Enables the ML-DSA (FIPS 204) signature verification precompiled contracts at `0x1012`-`0x1014`.                                                                                                            |
-| ShanghaiForkPatch    | Enables Shanghai rules: EIP-3651 warm COINBASE, EIP-3855 PUSH0, EIP-3860 initcode metering and a 131072-byte initcode limit (2 × SKALE's 64 KiB code size), and an EIP-4895 `withdrawalsRoot` header field. |
+| Patch Name             | Description                                                                                                                                                                                                 |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MlDsaPrecompilePatch   | Enables the ML-DSA (FIPS 204) signature verification precompiled contracts at `0x1012`-`0x1014`.                                                                                                            |
+| ShanghaiForkPatch      | Enables Shanghai rules: EIP-3651 warm COINBASE, EIP-3855 PUSH0, EIP-3860 initcode metering and a 131072-byte initcode limit (2 × SKALE's 64 KiB code size), and an EIP-4895 `withdrawalsRoot` header field. |
+| BinaryBlockHeaderPatch | Consensus stores committed block headers in a compact binary encoding instead of JSON.                                                                                                                      |
 
 ### Added
 
@@ -26,6 +27,9 @@ Shanghai fork support; ML-DSA signature verification precompiled contracts.
   and the Paris seal (`parisForkPatchTimestamp` active for the block's parent): a block past
   Shanghai whose parent is pre-Paris, such as block 1 of a chain or the block at a shared
   Paris/Shanghai activation, keeps the London header layout and reports no `withdrawalsRoot`.
+- Binary encoding for committed block headers in consensus (`BinaryBlockHeaderPatch`, not used in FAIR builds).
+  Upgrade every node of a chain before setting `binaryBlockHeaderPatchTimestamp`; after the first block with a
+  binary header a node cannot go back to an older release
 
 ### Fixed
 

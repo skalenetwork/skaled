@@ -283,6 +283,16 @@ DEFINE_SIMPLE_PATCH( MlDsaPrecompilePatch );
  */
 DEFINE_EVM_PATCH( ShanghaiForkPatch );
 
+/*
+ * Purpose: consensus stores the header of a committed block in a compact binary encoding
+ * instead of JSON. Used by consensus only; skaled passes the timestamp on.
+ * When not enabled: committed blocks are stored with a JSON header.
+ * Blocks stored before the patch keep their JSON header; both encodings are always readable.
+ * Set it only after every node of the chain runs a release that reads binary headers.
+ * Always disabled in FAIR builds.
+ */
+DEFINE_AMNESIC_PATCH( BinaryBlockHeaderPatch );
+
 #ifdef FAIR
 DEFINE_SIMPLE_PATCH( DisableSelfDestructPatch );
 #endif
