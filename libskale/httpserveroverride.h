@@ -254,6 +254,7 @@ public:
         skutils::ws::basic_network_settings* pBNS = nullptr );
     ~SkaleRelayWS() override;
     void run( skutils::ws::fn_continue_status_flag_t fnContinueStatusFlag );
+    void onMessage( skutils::ws::hdl_t hdl, skutils::ws::opcv eOpCode, const string& msg ) override;
     bool isRunning() const { return m_isRunning; }
     bool isInLoop() const { return m_isInLoop; }
     void waitWhileInLoop();

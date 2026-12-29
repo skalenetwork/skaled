@@ -63,62 +63,9 @@ uint32_t FunctionCallRecord::bytesToUint32(
            ( uint32_t( _bytes[_startIndex + 2] ) << 8 ) | uint32_t( _bytes[_startIndex + 3] );
 }
 
-constexpr uint64_t FUNCTION_SELECTOR_SIZE = 4;
-constexpr uint64_t OFFSET_SIZE = 32;
-constexpr uint64_t STRING_LENGTH_SIZE = 32;
-
 void FunctionCallRecord::setRevertReason( const bytes& _encodedRevertReason ) {
-    static unsigned char functionSelector[] = { 0x08, 0xC3, 0x79, 0xA0 };
-
     m_reverted = true;
-
-    // Check if the encoded data is at least long enough for a function selector, offset, and
-    // length.
-    if ( _encodedRevertReason.size() < FUNCTION_SELECTOR_SIZE + OFFSET_SIZE + STRING_LENGTH_SIZE ) {
-        // incorrect encoding - setting revert reason to empty
-        m_revertReason = "";
-        return;
-    }
-
-
-    if ( !std::equal( functionSelector, functionSelector + 4, _encodedRevertReason.begin() ) ) {
-        m_revertReason = "";
-    }
-
-    u256 offset;
-
-    boost::multiprecision::import_bits( offset,
-        _encodedRevertReason.begin() + FUNCTION_SELECTOR_SIZE,
-        _encodedRevertReason.begin() + FUNCTION_SELECTOR_SIZE + OFFSET_SIZE );
-
-    // offset is always 0x20
-    if ( offset != u256( 0x20 ) ) {
-        // incorrect offset - setting revert reason to empty
-        m_revertReason = "";
-        return;
-    }
-
-
-    u256 stringLength;
-
-    boost::multiprecision::import_bits( stringLength,
-        _encodedRevertReason.begin() + FUNCTION_SELECTOR_SIZE + OFFSET_SIZE,
-        _encodedRevertReason.begin() + FUNCTION_SELECTOR_SIZE + OFFSET_SIZE + STRING_LENGTH_SIZE );
-
-    // Ensure the encoded data is long enough to contain the described string.
-    if ( _encodedRevertReason.size() <
-         FUNCTION_SELECTOR_SIZE + OFFSET_SIZE + STRING_LENGTH_SIZE + stringLength ) {
-        m_revertReason = "";
-    }
-
-    // Extract the string itself.
-    std::string result;
-    for ( size_t i = 0; i < stringLength; ++i ) {
-        result += char(
-            _encodedRevertReason[FUNCTION_SELECTOR_SIZE + OFFSET_SIZE + STRING_LENGTH_SIZE + i] );
-    }
-
-    m_revertReason = result;
+    m_revertReason = skutils::eth::call_error_message_2_str( _encodedRevertReason );
 }
 
 const weak_ptr< FunctionCallRecord >& FunctionCallRecord::getParentCall() const {

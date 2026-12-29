@@ -71,7 +71,10 @@
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
 
+#include <boost/exception/diagnostic_information.hpp>
+
 #include <skutils/eth_utils.h>
+#include <skutils/json_limits.h>
 #include <skutils/multithreading.h>
 #include <skutils/network.h>
 #include <skutils/task_performance.h>
@@ -478,6 +481,11 @@ void SkaleWsPeer::onPeerUnregister() {  // peer will no longer receive onMessage
     } );
 }
 
+// An error text can quote a client or a contract, and plain dump() throws if that is not UTF-8
+static std::string dumpErrorResponse( const json& joErrorResponse ) {
+    return joErrorResponse.dump( -1, ' ', false, json::error_handler_t::replace );
+}
+
 void SkaleWsPeer::onMessage( const std::string& msg, skutils::ws::opcv eOpCode ) {
     SkaleServerOverride* pSO = pso();
     if ( pSO->isShutdownMode() ) {
@@ -496,6 +504,24 @@ void SkaleWsPeer::onMessage( const std::string& msg, skutils::ws::opcv eOpCode )
             << " got binary message and will try to interpret it as text: " << msg;
     }
     skutils::retain_release_ptr< SkaleWsPeer > pThis = this;
+    // must be checked before any parsing: the JSON documents built below are copied and
+    // serialized recursively
+    if ( skutils::json_limits::nesting_depth_exceeds( msg ) ) {
+        std::string e = "Bad JSON RPC request: JSON is nested deeper than " +
+                        std::to_string( skutils::json_limits::MAX_NESTING_DEPTH ) + " levels";
+        BOOST_LOG( m_loggerError ) << pThis->getRelay().nfoGetSchemeUC() + "/" +
+                                          std::to_string( pThis->getRelay().serverIndex() ) +
+                                          "/ERR " + pThis->desc() + " " + e;
+        json joErrorObj;
+        joErrorObj["code"] = -32600;
+        joErrorObj["message"] = e;
+        json joErrorResponse;
+        joErrorResponse["jsonrpc"] = "2.0";
+        joErrorResponse["id"] = nullptr;
+        joErrorResponse["error"] = joErrorObj;
+        pThis.get_unconst()->sendMessage( joErrorResponse.dump() );
+        return;
+    }
     nlohmann::json jarrRequest;
     std::string strMethod;
     nlohmann::json joID = "-1";
@@ -544,7 +570,7 @@ void SkaleWsPeer::onMessage( const std::string& msg, skutils::ws::opcv eOpCode )
         joErrorObj["code"] = -32000;
         joErrorObj["message"] = string( e );
         joErrorResponse["error"] = joErrorObj;
-        string strResponse = joErrorResponse.dump();
+        string strResponse = dumpErrorResponse( joErrorResponse );
         pThis.get_unconst()->sendMessage( skutils::tools::trim_copy( strResponse ) );
         return;
     }
@@ -627,7 +653,7 @@ void SkaleWsPeer::onMessage( const std::string& msg, skutils::ws::opcv eOpCode )
                 joErrorObj["code"] = -32000;
                 joErrorObj["message"] = string( ex.what() );
                 joErrorResponse["error"] = joErrorObj;
-                strResponse = joErrorResponse.dump();
+                strResponse = dumpErrorResponse( joErrorResponse );
             } catch ( ... ) {
                 const char* e = "unknown exception in SkaleServerOverride";
                 BOOST_LOG( m_loggerError )
@@ -1460,8 +1486,24 @@ void SkaleRelayWS::run( skutils::ws::fn_continue_status_flag_t fnContinueStatusF
             }
         }
     } catch ( ... ) {
+        BOOST_LOG( m_loggerError )
+            << m_strSchemeUC + "/" + std::to_string( serverIndex() ) +
+                   "/ERR listener stopped: " + boost::current_exception_diagnostic_information();
     }
     m_isInLoop = false;
+}
+
+void SkaleRelayWS::onMessage(
+    skutils::ws::hdl_t hdl, skutils::ws::opcv eOpCode, const string& msg ) {
+    // called from the C code of libwebsockets, an exception that gets there stops the listener
+    try {
+        skutils::ws::server::onMessage( hdl, eOpCode, msg );
+    } catch ( ... ) {
+        BOOST_LOG( m_loggerError ) << m_strSchemeUC + "/" + std::to_string( serverIndex() ) +
+                                          "/ERR message handler failed: " +
+                                          boost::current_exception_diagnostic_information();
+        close( hdl, skutils::ws::close_status::internal_endpoint_error, "internal error" );
+    }
 }
 
 void SkaleRelayWS::waitWhileInLoop() {
