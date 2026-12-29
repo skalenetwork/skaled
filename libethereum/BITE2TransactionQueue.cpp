@@ -22,6 +22,8 @@
 #include "BITE2TransactionQueue.h"
 #include <libethcore/Exceptions.h>
 
+#include <algorithm>
+
 using namespace dev;
 using namespace dev::eth;
 
@@ -158,6 +160,30 @@ BITE2TransactionQueue::validateNextExpectedCTXsAndGetOrigins(
     for ( auto const& ctx : _ctxs ) {
         if ( !ctx.isCTX() || ctx.sha3() != pending->sha3() )
             return std::nullopt;
+
+        origins.push_back( pending->getCTXOrigin() );
+        ++pending;
+    }
+
+    return origins;
+}
+
+std::vector< dev::h256 > BITE2TransactionQueue::getMatchingPrefixOrigins(
+    std::vector< Transaction > const& _ctxs ) const {
+    ReadGuard l( m_lock );
+    std::vector< dev::h256 > origins;
+    if ( !m_current )
+        return origins;
+
+    origins.reserve( std::min( _ctxs.size(), m_current->size() ) );
+
+    // advance pending CTXs 1 by 1 and stop at the first one that does not match
+    auto pending = m_current->begin();
+    for ( auto const& ctx : _ctxs ) {
+        // an entry that did not parse as a valid transaction can still be flagged as CTX
+        if ( pending == m_current->end() || ctx.isInvalid() || !ctx.isCTX() ||
+             ctx.sha3() != pending->sha3() )
+            break;
 
         origins.push_back( pending->getCTXOrigin() );
         ++pending;

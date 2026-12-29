@@ -239,6 +239,10 @@ struct SkaleHostFixture : public TestOutputHelperFixture {
 
         // not 0-timestamp genesis - to test patch
         chainParams->timestamp = std::time( NULL ) - 5;
+        if ( params.count( "genesisTimestamp" ) )
+            chainParams->timestamp = stoull( params.at( "genesisTimestamp" ) );
+        if ( params.count( "gasLimit" ) )
+            chainParams->gasLimit = u256( params.at( "gasLimit" ) );
 
         if ( params.count( "multiTransactionMode" ) && stoi( params.at( "multiTransactionMode" ) ) )
             chainParams->sChain.multiTransactionMode = true;
@@ -257,7 +261,15 @@ struct SkaleHostFixture : public TestOutputHelperFixture {
             chainParams->sChain._patchTimestamps[static_cast< size_t >(
                 SchainPatchEnum::DecryptedTxFieldsLegacyStartPatch )] =
                 stoi( params.at( "decryptedTxFieldsLegacyStartPatchTimestamp" ) );
+        if ( params.count( "bite2PatchTimestamp" ) )
+            chainParams->sChain
+                ._patchTimestamps[static_cast< size_t >( SchainPatchEnum::Bite2Patch )] =
+                stoi( params.at( "bite2PatchTimestamp" ) );
 #endif
+        if ( params.count( "protocolHardeningV1PatchTimestamp" ) )
+            chainParams->sChain._patchTimestamps[static_cast< size_t >(
+                SchainPatchEnum::ProtocolHardeningV1Patch )] =
+                stoi( params.at( "protocolHardeningV1PatchTimestamp" ) );
 
         accountHolder.reset( new FixedAccountHolder( [&]() { return client.get(); }, {} ) );
         accountHolder->setAccounts( { coinbase, account2 } );
@@ -1269,6 +1281,859 @@ BOOST_AUTO_TEST_CASE( decryptedFieldsSelectionCurrent ) {
     SkaleHostFixture fixture(
         std::map< std::string, std::string >( { { "decryptedTxFieldsPatchTimestamp", "1" } } ) );
     BOOST_REQUIRE_EQUAL( createBlockWithDecryptedFields( fixture ), 10000 * dev::eth::szabo );
+}
+
+// CTX section of a block against the pending CTX queue. Without ProtocolHardeningV1Patch a
+// CTX section that is not exactly the front of the queue is refused and the block is not
+// imported; with it, the entries that match the front run and the rest are left out.
+namespace {
+
+// a CTX with _encryptedArgs encrypted and no plaintext arguments, as submitCTX builds it
+Transaction makeTestCTX(
+    const Address& _to, size_t _encryptedArgs = 0, const u256& _gas = 1000000 ) {
+    RLPStream args;
+    args.appendList( 2 );
+    args.appendList( _encryptedArgs );
+    for ( size_t i = 0; i < _encryptedArgs; ++i )
+        args << bytes{ 0xEE, uint8_t( i ) };
+    args.appendList( 0 );
+    bytes data = dev::bite::ON_DECRYPT_FUNCTION_SELECTOR;
+    bytes const argsRlp = args.out();
+    data.insert( data.end(), argsRlp.begin(), argsRlp.end() );
+
+    Transaction ctx( 0, 0, _gas, _to, data, 0, KeyPair::create().secret() );
+    ctx.checkIfCTXAndSet( data );
+    return ctx;
+}
+
+struct CTXBlockFixture {
+    using Params = std::map< std::string, std::string >;
+
+    explicit CTXBlockFixture( bool _hardening, const Params& _extra = Params() )
+        : CTXBlockFixture( std::string( _hardening ? "1" : "0" ), _extra ) {
+        BOOST_REQUIRE_EQUAL( ProtocolHardeningV1Patch::isEnabledWhen(
+                                 fixture.client->blockInfo( LatestBlock ).timestamp() ),
+            _hardening );
+    }
+
+    explicit CTXBlockFixture(
+        const std::string& _hardeningTimestamp, const Params& _extra = Params() )
+        : fixture( withDefaults( _hardeningTimestamp, _extra ) ) {
+        BOOST_REQUIRE( Bite2Patch::isEnabledInWorkingBlock() );
+    }
+
+    static Params withDefaults( const std::string& _hardeningTimestamp, Params _params ) {
+        _params.insert(
+            { { "bite2PatchTimestamp", "1" }, { "decryptedTxFieldsPatchTimestamp", "1" },
+                { "protocolHardeningV1PatchTimestamp", _hardeningTimestamp } } );
+        return _params;
+    }
+
+    Transaction queueCTX(
+        unsigned _origin, size_t _encryptedArgs = 0, const u256& _gas = 1000000 ) {
+        Transaction ctx = makeTestCTX( KeyPair::create().address(), _encryptedArgs, _gas );
+        ctx.setCTXOrigin( h256( _origin ) );
+        fixture.tq->addTempBITE2Transaction( Transaction( ctx ) );
+        fixture.tq->commitTempBITE2Transactions();
+        return ctx;
+    }
+
+    std::vector< h256 > pendingCTXHashes() const {
+        std::vector< h256 > result;
+        for ( auto const& ctx : fixture.client->debugGetPendingBITE2Transactions() )
+            result.push_back( ctx.sha3() );
+        return result;
+    }
+
+    Transaction plainTransfer( u256 _nonceOffset = 0 ) {
+        Json::Value json;
+        json["from"] = toJS( fixture.coinbase.address() );
+        json["to"] = toJS( KeyPair::create().address() );
+        json["value"] = jsToDecimal( toJS( 1000 * dev::eth::szabo ) );
+        json["gasPrice"] = jsToDecimal( toJS( 100 * dev::eth::shannon ) );
+        TransactionSkeleton ts = toTransactionSkeleton( json );
+        ts = fixture.client->populateTransactionWithDefaults( ts );
+        ts.nonce += _nonceOffset;
+        return Transaction( ts, fixture.accountHolder->authenticate( ts ).second );
+    }
+
+    // every CTX section entry gets a decryption result, as consensus provides it: by default
+    // one empty argument per encrypted argument
+    void createBlock( std::vector< Transaction > const& _ctxSection,
+        std::vector< Transaction > const& _regular,
+        std::shared_ptr< DecryptedRegularTxsMap > _regularMap =
+            std::make_shared< DecryptedRegularTxsMap >(),
+        std::map< size_t, std::optional< DecryptedCTXArgs > > const& _ctxResults = {} ) {
+        ConsensusExtFace::Transactions txns;
+        auto ctxMap = std::make_shared< DecryptedCTXTxsMap >();
+        for ( size_t i = 0; i < _ctxSection.size(); ++i ) {
+            txns.pushBackCTX( _ctxSection[i].toBytes() );
+            if ( _ctxResults.count( i ) )
+                ctxMap->emplace( i, _ctxResults.at( i ) );
+            else
+                ctxMap->emplace( i, DecryptedCTXArgs{} );
+        }
+        for ( auto const& tx : _regular )
+            txns.pushBackRegular( tx.toBytes() );
+        BOOST_REQUIRE_NO_THROW(
+            fixture.stub->createBlock( txns, DecryptedTransactions{ ctxMap, _regularMap },
+                utcTime(), fixture.client->number() + 1 ) );
+    }
+
+    // stops the node and starts a new one on the same data directory, as after a restart
+    void restartNode() {
+        auto& fx = fixture;
+        // the old SkaleHost must not be reached through the global while the client is replaced
+        dev::eth::g_skaleHost.reset();
+        fx.skaleHost.reset();
+        fx.client.reset();
+
+        fx.client = make_unique< Client >( fx.chainParams, fx.chainParams->getNetworkId(),
+            fx.gasPricer, nullptr, fx.tempDir.path() );
+        fx.tq = fx.client->debugGetTransactionQueue();
+
+        ConsensusTestStubFactory stubFactory;
+        fx.skaleHost = make_shared< SkaleHost >( *fx.client, &stubFactory );
+        fx.stub = stubFactory.result;
+        // the new stub knows no block yet: give the existing blocks the price the tests use
+        for ( uint64_t blockId = 0; blockId <= fx.client->number(); ++blockId )
+            fx.stub->setPriceForBlockId( blockId, 0 );
+        fx.client->injectSkaleHost( fx.skaleHost );
+        fx.client->setGasPricer( make_shared< ConsensusGasPricer >( *fx.skaleHost ) );
+        fx.client->startWorking();
+        dev::eth::g_skaleHost = fx.skaleHost;
+    }
+
+    TransactionHashes blockHashes( unsigned _number ) {
+        return static_cast< Interface* >( fixture.client.get() )->transactionHashes( _number );
+    }
+
+    // a BITE1 transaction to the BITE address; _nonceOffset counts from the next nonce
+    Transaction biteTransaction( u256 _value, u256 _nonceOffset ) {
+        Json::Value json;
+        json["from"] = toJS( fixture.coinbase.address() );
+        json["to"] = toJS( dev::Address( std::string( BITE_ADDRESS_AS_STRING ) ) );
+        json["value"] = jsToDecimal( toJS( _value ) );
+        json["gasPrice"] = jsToDecimal( toJS( 100 * dev::eth::shannon ) );
+        json["gas"] = "200000";
+        json["data"] = "0x0102030405";  // stands for the ciphertext; not parsed in this path
+        TransactionSkeleton ts = toTransactionSkeleton( json );
+        ts = fixture.client->populateTransactionWithDefaults( ts );
+        ts.nonce += _nonceOffset;
+        return Transaction( ts, fixture.accountHolder->authenticate( ts ).second );
+    }
+
+    static DecryptedRegularTxFields fieldsTo( const Address& _to, bytes _data ) {
+        DecryptedRegularTxFields fields;
+        fields.data = std::move( _data );
+        std::copy( _to.data(), _to.data() + fields.to.size(), fields.to.begin() );
+        return fields;
+    }
+
+    SkaleHostFixture fixture;
+};
+
+auto hardeningVariants = boost::unit_test::data::make( { false, true } );
+
+}  // namespace
+
+// all queued CTXs in queue order: runs the same with and without the patch
+BOOST_DATA_TEST_CASE( ctxSectionMatchesQueue, hardeningVariants, hardening ) {
+    CTXBlockFixture f( hardening );
+    Transaction a = f.queueCTX( 1 ), b = f.queueCTX( 2 );
+    Transaction plain = f.plainTransfer();
+
+    unsigned before = f.fixture.client->number();
+    f.createBlock( { a, b }, { plain } );
+
+    BOOST_REQUIRE_EQUAL( f.fixture.client->number(), before + 1 );
+    BOOST_REQUIRE(
+        f.blockHashes( before + 1 ) == TransactionHashes( { a.sha3(), b.sha3(), plain.sha3() } ) );
+    BOOST_REQUIRE( f.pendingCTXHashes().empty() );
+    BOOST_REQUIRE_EQUAL( f.fixture.client->ctxOrigin( a.sha3() ), h256( 1 ) );
+    BOOST_REQUIRE_EQUAL( f.fixture.client->ctxOrigin( b.sha3() ), h256( 2 ) );
+}
+
+// the front of the queue is skipped
+BOOST_DATA_TEST_CASE( ctxSectionSkipsQueueFront, hardeningVariants, hardening ) {
+    CTXBlockFixture f( hardening );
+    Transaction a = f.queueCTX( 1 ), b = f.queueCTX( 2 );
+    Transaction plain = f.plainTransfer();
+
+    unsigned before = f.fixture.client->number();
+    f.createBlock( { b }, { plain } );
+
+    if ( !hardening ) {
+        // refused: the block is not imported
+        BOOST_REQUIRE_EQUAL( f.fixture.client->number(), before );
+    } else {
+        BOOST_REQUIRE_EQUAL( f.fixture.client->number(), before + 1 );
+        BOOST_REQUIRE( f.blockHashes( before + 1 ) == TransactionHashes( { plain.sha3() } ) );
+    }
+    BOOST_REQUIRE( f.pendingCTXHashes() == std::vector< h256 >( { a.sha3(), b.sha3() } ) );
+
+    if ( hardening ) {
+        // the queue still runs in order in the next block
+        f.createBlock( { a, b }, {} );
+        BOOST_REQUIRE_EQUAL( f.fixture.client->number(), before + 2 );
+        BOOST_REQUIRE( f.blockHashes( before + 2 ) == TransactionHashes( { a.sha3(), b.sha3() } ) );
+        BOOST_REQUIRE( f.pendingCTXHashes().empty() );
+    }
+}
+
+// a CTX that is not pending, between pending ones
+BOOST_DATA_TEST_CASE( ctxSectionWithUnknownCTX, hardeningVariants, hardening ) {
+    CTXBlockFixture f( hardening );
+    Transaction a = f.queueCTX( 1 ), b = f.queueCTX( 2 ), c = f.queueCTX( 3 );
+    Transaction unknown = makeTestCTX( KeyPair::create().address() );
+
+    unsigned before = f.fixture.client->number();
+    f.createBlock( { a, unknown, b }, {} );
+
+    if ( !hardening ) {
+        BOOST_REQUIRE_EQUAL( f.fixture.client->number(), before );
+        BOOST_REQUIRE(
+            f.pendingCTXHashes() == std::vector< h256 >( { a.sha3(), b.sha3(), c.sha3() } ) );
+    } else {
+        // only the matching front runs
+        BOOST_REQUIRE_EQUAL( f.fixture.client->number(), before + 1 );
+        BOOST_REQUIRE( f.blockHashes( before + 1 ) == TransactionHashes( { a.sha3() } ) );
+        BOOST_REQUIRE( f.pendingCTXHashes() == std::vector< h256 >( { b.sha3(), c.sha3() } ) );
+        BOOST_REQUIRE_EQUAL( f.fixture.client->ctxOrigin( a.sha3() ), h256( 1 ) );
+    }
+}
+
+// more CTXs than are pending, and a CTX section when nothing is pending
+BOOST_DATA_TEST_CASE( ctxSectionLongerThanQueue, hardeningVariants, hardening ) {
+    CTXBlockFixture f( hardening );
+    Transaction unknown = makeTestCTX( KeyPair::create().address() );
+
+    unsigned before = f.fixture.client->number();
+    f.createBlock( { unknown }, {} );
+    BOOST_REQUIRE_EQUAL( f.fixture.client->number(), hardening ? before + 1 : before );
+    if ( hardening )
+        BOOST_REQUIRE( f.blockHashes( before + 1 ).empty() );
+
+    if ( !hardening )
+        return;
+
+    Transaction a = f.queueCTX( 1 );
+    f.createBlock( { a, unknown }, {} );
+    BOOST_REQUIRE_EQUAL( f.fixture.client->number(), before + 2 );
+    BOOST_REQUIRE( f.blockHashes( before + 2 ) == TransactionHashes( { a.sha3() } ) );
+    BOOST_REQUIRE( f.pendingCTXHashes().empty() );
+}
+
+// a CTX section entry that is not a valid transaction (kept as an invalid one, not a CTX)
+BOOST_DATA_TEST_CASE( ctxSectionUnparsableEntry, hardeningVariants, hardening ) {
+    CTXBlockFixture f( hardening );
+    Transaction a = f.queueCTX( 1 );
+
+    ConsensusExtFace::Transactions txns;
+    txns.pushBackCTX( a.toBytes() );
+    txns.pushBackCTX( bytes{ 0x01, 0x02, 0x03 } );
+    auto ctxMap = std::make_shared< DecryptedCTXTxsMap >();
+    ctxMap->emplace( 0, DecryptedCTXArgs{} );
+    ctxMap->emplace( 1, DecryptedCTXArgs{} );
+
+    unsigned before = f.fixture.client->number();
+    BOOST_REQUIRE_NO_THROW( f.fixture.stub->createBlock( txns,
+        DecryptedTransactions{ ctxMap, std::make_shared< DecryptedRegularTxsMap >() }, utcTime(),
+        before + 1 ) );
+
+    if ( !hardening ) {
+        BOOST_REQUIRE_EQUAL( f.fixture.client->number(), before );
+        BOOST_REQUIRE( f.pendingCTXHashes() == std::vector< h256 >( { a.sha3() } ) );
+    } else {
+        BOOST_REQUIRE_EQUAL( f.fixture.client->number(), before + 1 );
+        BOOST_REQUIRE( f.blockHashes( before + 1 ) == TransactionHashes( { a.sha3() } ) );
+        BOOST_REQUIRE( f.pendingCTXHashes().empty() );
+    }
+}
+
+// a CTX among the regular transactions
+BOOST_DATA_TEST_CASE( ctxInRegularSection, hardeningVariants, hardening ) {
+    CTXBlockFixture f( hardening );
+    Transaction a = f.queueCTX( 1 );
+    Transaction unknown = makeTestCTX( KeyPair::create().address() );
+    Transaction plain = f.plainTransfer();
+
+    unsigned before = f.fixture.client->number();
+    f.createBlock( {}, { plain, unknown } );
+
+    if ( !hardening ) {
+        BOOST_REQUIRE_EQUAL( f.fixture.client->number(), before );
+    } else {
+        BOOST_REQUIRE_EQUAL( f.fixture.client->number(), before + 1 );
+        BOOST_REQUIRE( f.blockHashes( before + 1 ) == TransactionHashes( { plain.sha3() } ) );
+    }
+    BOOST_REQUIRE( f.pendingCTXHashes() == std::vector< h256 >( { a.sha3() } ) );
+}
+
+// a copy of the pending CTX among the regular transactions: it does not run and stays pending
+BOOST_AUTO_TEST_CASE( pendingCTXInRegularSection ) {
+    CTXBlockFixture f( true );
+    Transaction a = f.queueCTX( 1 );
+
+    unsigned before = f.fixture.client->number();
+    f.createBlock( {}, { a } );
+
+    BOOST_REQUIRE_EQUAL( f.fixture.client->number(), before + 1 );
+    BOOST_REQUIRE( f.blockHashes( before + 1 ).empty() );
+    BOOST_REQUIRE( f.pendingCTXHashes() == std::vector< h256 >( { a.sha3() } ) );
+
+    f.createBlock( { a }, {} );
+    BOOST_REQUIRE( f.blockHashes( before + 2 ) == TransactionHashes( { a.sha3() } ) );
+    BOOST_REQUIRE( f.pendingCTXHashes().empty() );
+}
+
+// entries left out of the block: decrypted fields still go with their own transaction
+BOOST_AUTO_TEST_CASE( decryptedFieldsAfterLeftOutEntries ) {
+    CTXBlockFixture f( true );
+    auto& client = f.fixture.client;
+
+    Transaction unknownCTX = makeTestCTX( KeyPair::create().address() );
+    Transaction unknownRegularCTX = makeTestCTX( KeyPair::create().address() );
+    Transaction plain = f.plainTransfer();
+
+    auto innerReceiver = KeyPair::create();
+    u256 value = 10000 * dev::eth::szabo;
+    Transaction biteTx = f.biteTransaction( value, 1 );
+
+    // consensus indexes: 0 unknownCTX, 1 plain, 2 unknownRegularCTX, 3 biteTx
+    auto regularTxsMap = std::make_shared< DecryptedRegularTxsMap >();
+    regularTxsMap->emplace( 3, CTXBlockFixture::fieldsTo( innerReceiver.address(), { 0xAB } ) );
+
+    unsigned before = client->number();
+    f.createBlock( { unknownCTX }, { plain, unknownRegularCTX, biteTx }, regularTxsMap );
+
+    BOOST_REQUIRE_EQUAL( client->number(), before + 1 );
+    BOOST_REQUIRE(
+        f.blockHashes( before + 1 ) == TransactionHashes( { plain.sha3(), biteTx.sha3() } ) );
+
+    // executed with its decrypted fields
+    BOOST_REQUIRE_EQUAL( client->balanceAt( innerReceiver.address() ), value );
+
+    // stored for the right transaction
+    auto stored = client->decryptedTransactionData( biteTx.sha3() );
+    BOOST_REQUIRE( stored.to() == innerReceiver.address() );
+    BOOST_REQUIRE( stored.data() == bytes( { 0xAB } ) );
+    BOOST_REQUIRE( !client->decryptedTransactionData( plain.sha3() ) );
+}
+
+// only the CTX section is cut: the decrypted fields of a regular BITE transaction move with it
+BOOST_AUTO_TEST_CASE( decryptedFieldsAfterCutCTXSection ) {
+    CTXBlockFixture f( true );
+    auto& client = f.fixture.client;
+
+    Transaction a = f.queueCTX( 1 );
+    Transaction unknownCTX = makeTestCTX( KeyPair::create().address() );
+    auto innerReceiver = KeyPair::create();
+    u256 value = 10000 * dev::eth::szabo;
+    Transaction biteTx = f.biteTransaction( value, 0 );
+
+    // consensus indexes: 0 a, 1 unknownCTX, 2 biteTx
+    auto regularTxsMap = std::make_shared< DecryptedRegularTxsMap >();
+    regularTxsMap->emplace( 2, CTXBlockFixture::fieldsTo( innerReceiver.address(), { 0xCD } ) );
+
+    unsigned before = client->number();
+    f.createBlock( { a, unknownCTX }, { biteTx }, regularTxsMap );
+
+    BOOST_REQUIRE_EQUAL( client->number(), before + 1 );
+    BOOST_REQUIRE(
+        f.blockHashes( before + 1 ) == TransactionHashes( { a.sha3(), biteTx.sha3() } ) );
+    BOOST_REQUIRE_EQUAL( client->balanceAt( innerReceiver.address() ), value );
+    auto stored = client->decryptedTransactionData( biteTx.sha3() );
+    BOOST_REQUIRE( stored.to() == innerReceiver.address() );
+    BOOST_REQUIRE( stored.data() == bytes( { 0xCD } ) );
+    BOOST_REQUIRE_EQUAL( client->ctxOrigin( a.sha3() ), h256( 1 ) );
+    BOOST_REQUIRE( f.pendingCTXHashes().empty() );
+}
+
+// decryption results of kept CTXs: attached, failed (nullopt), or not matching the CTX
+BOOST_DATA_TEST_CASE( ctxDecryptionResults, hardeningVariants, hardening ) {
+    CTXBlockFixture f( hardening );
+    auto& client = f.fixture.client;
+
+    Transaction decrypted = f.queueCTX( 1, 1 );     // one encrypted argument, one decrypted
+    Transaction failedOneArg = f.queueCTX( 4, 1 );  // one encrypted argument, decryption failed
+    Transaction failed = f.queueCTX( 2 );           // decryption failed
+    Transaction mismatched = f.queueCTX( 3 );       // no encrypted argument, one decrypted
+    std::vector< Transaction > ctxs = { decrypted, failedOneArg, failed, mismatched };
+
+    DecryptedCTXArgs oneArg;
+    oneArg.args = { { 0x42 } };
+
+    unsigned before = client->number();
+    f.createBlock( ctxs, {}, std::make_shared< DecryptedRegularTxsMap >(),
+        { { 0, oneArg }, { 1, std::nullopt }, { 2, std::nullopt }, { 3, oneArg } } );
+
+    std::vector< h256 > hashes;
+    for ( auto const& ctx : ctxs )
+        hashes.push_back( ctx.sha3() );
+
+    if ( !hardening ) {
+        // the mismatched result is refused with the whole block
+        BOOST_REQUIRE_EQUAL( client->number(), before );
+        BOOST_REQUIRE( f.pendingCTXHashes() == hashes );
+        return;
+    }
+
+    BOOST_REQUIRE_EQUAL( client->number(), before + 1 );
+    BOOST_REQUIRE( f.blockHashes( before + 1 ) == hashes );
+    BOOST_REQUIRE( f.pendingCTXHashes().empty() );
+    BOOST_REQUIRE_EQUAL( client->ctxOrigin( mismatched.sha3() ), h256( 3 ) );
+
+    auto gasUsed = [&]( Transaction const& _tx ) {
+        return client->localisedTransactionReceipt( _tx.sha3() ).gasUsed();
+    };
+    // attached arguments are charged per encrypted argument; a failed decryption is not
+    BOOST_REQUIRE_GT( gasUsed( decrypted ), gasUsed( failedOneArg ) );
+    // same bytes as the failed one: the mismatched result is not attached and changes no gas
+    BOOST_REQUIRE_EQUAL( gasUsed( mismatched ), gasUsed( failed ) );
+    BOOST_REQUIRE_GT( gasUsed( failed ), 0 );
+}
+
+// more pending CTXs than fit the block gas limit: the ones that do not fit stay pending
+BOOST_DATA_TEST_CASE( ctxSectionOverBlockGasLimit, hardeningVariants, hardening ) {
+    const u256 blockGasLimit = 3000000;
+    CTXBlockFixture f( hardening, { { "gasLimit", "3000000" } } );
+    auto& client = f.fixture.client;
+    BOOST_REQUIRE_EQUAL( client->chainParams().getGasLimit(), blockGasLimit );
+
+    // each fits a block alone, both together do not
+    Transaction a = f.queueCTX( 1, 0, 100000 );
+    Transaction b = f.queueCTX( 2, 0, blockGasLimit - 10000 );
+
+    unsigned before = client->number();
+    f.createBlock( { a, b }, {} );
+    BOOST_REQUIRE_EQUAL( client->number(), before + 1 );
+
+    if ( !hardening ) {
+        // the block rejects b, and b leaves the queue without ever running
+        BOOST_REQUIRE( f.pendingCTXHashes().empty() );
+        return;
+    }
+
+    BOOST_REQUIRE( f.blockHashes( before + 1 ) == TransactionHashes( { a.sha3() } ) );
+    BOOST_REQUIRE( f.pendingCTXHashes() == std::vector< h256 >( { b.sha3() } ) );
+
+    // it runs in the next block
+    f.createBlock( { b }, {} );
+    BOOST_REQUIRE_EQUAL( client->number(), before + 2 );
+    BOOST_REQUIRE( f.blockHashes( before + 2 ) == TransactionHashes( { b.sha3() } ) );
+    BOOST_REQUIRE( f.pendingCTXHashes().empty() );
+    BOOST_REQUIRE_GT( client->localisedTransactionReceipt( b.sha3() ).gasUsed(), 0 );
+    BOOST_REQUIRE_EQUAL( client->ctxOrigin( b.sha3() ), h256( 2 ) );
+}
+
+// pending CTXs whose gas adds up to exactly the block gas limit all run in one block
+BOOST_AUTO_TEST_CASE( ctxSectionAtBlockGasLimit ) {
+    const u256 blockGasLimit = 3000000;
+    CTXBlockFixture f( true, { { "gasLimit", "3000000" } } );
+    auto& client = f.fixture.client;
+
+    Transaction a = f.queueCTX( 1, 0, 100000 );
+    Transaction b = f.queueCTX( 2, 0, blockGasLimit - 100000 );
+    Transaction c = f.queueCTX( 3, 0, 100000 );
+
+    unsigned before = client->number();
+    f.createBlock( { a, b, c }, {} );
+    BOOST_REQUIRE_EQUAL( client->number(), before + 1 );
+    BOOST_REQUIRE( f.blockHashes( before + 1 ) == TransactionHashes( { a.sha3(), b.sha3() } ) );
+    BOOST_REQUIRE( f.pendingCTXHashes() == std::vector< h256 >( { c.sha3() } ) );
+}
+
+// a transaction with the CTX selector that is in the transaction queue as a regular one, as
+// it can be when it was sent before Bite2Patch: once left out of a block it leaves the queue
+BOOST_DATA_TEST_CASE( leftOutRegularCTXLeavesQueue, hardeningVariants, hardening ) {
+    CTXBlockFixture f( hardening );
+    auto& client = f.fixture.client;
+
+    Json::Value json;
+    json["from"] = toJS( f.fixture.coinbase.address() );
+    json["to"] = toJS( KeyPair::create().address() );
+    json["gas"] = "100000";
+    json["gasPrice"] = jsToDecimal( toJS( 100 * dev::eth::shannon ) );
+    json["data"] = toJS( makeTestCTX( Address( 1 ) ).data() );
+    Transaction selectorTx = f.fixture.tx_from_json( json );
+    BOOST_REQUIRE( !selectorTx.isCTX() );  // not flagged, as when parsed before Bite2Patch
+
+    auto isPending = [&]() {
+        for ( auto const& tx : client->pending() )
+            if ( tx.sha3() == selectorTx.sha3() )
+                return true;
+        return false;
+    };
+
+    f.fixture.tq->import( selectorTx, IfDropped::Ignore, true, selectorTx.nonce() );
+    BOOST_REQUIRE( isPending() );
+
+    unsigned before = client->number();
+    f.createBlock( {}, { selectorTx } );
+
+    if ( !hardening ) {
+        BOOST_REQUIRE_EQUAL( client->number(), before );
+        BOOST_REQUIRE( isPending() );
+        return;
+    }
+
+    BOOST_REQUIRE_EQUAL( client->number(), before + 1 );
+    BOOST_REQUIRE( f.blockHashes( before + 1 ).empty() );
+    BOOST_REQUIRE( !isPending() );
+}
+
+// the same transaction as the first entry of the block: consensus puts every leading CTX-shaped
+// entry into the CTX section, so it arrives there. It leaves the queue too, and a transaction
+// that has nothing to do with the block stays
+BOOST_DATA_TEST_CASE( leftOutCTXSectionEntryLeavesQueue, hardeningVariants, hardening ) {
+    CTXBlockFixture f( hardening );
+    auto& client = f.fixture.client;
+
+    Json::Value json;
+    json["from"] = toJS( f.fixture.coinbase.address() );
+    json["to"] = toJS( KeyPair::create().address() );
+    json["gas"] = "100000";
+    json["gasPrice"] = jsToDecimal( toJS( 100 * dev::eth::shannon ) );
+    json["data"] = toJS( makeTestCTX( Address( 1 ) ).data() );
+    Transaction selectorTx = f.fixture.tx_from_json( json );
+    BOOST_REQUIRE( !selectorTx.isCTX() );  // not flagged, as when parsed before Bite2Patch
+
+    // from another sender, not in the block
+    Transaction other( 0, 100 * dev::eth::shannon, 21000, KeyPair::create().address(), bytes(), 0,
+        KeyPair::create().secret() );
+
+    auto isPending = [&]( Transaction const& _tx ) {
+        for ( auto const& tx : client->pending() )
+            if ( tx.sha3() == _tx.sha3() )
+                return true;
+        return false;
+    };
+
+    f.fixture.tq->import( selectorTx, IfDropped::Ignore, true, selectorTx.nonce() );
+    f.fixture.tq->import( other, IfDropped::Ignore, true, other.nonce() );
+    BOOST_REQUIRE( isPending( selectorTx ) );
+    BOOST_REQUIRE( isPending( other ) );
+
+    unsigned before = client->number();
+    f.createBlock( { selectorTx }, {} );
+
+    if ( !hardening ) {
+        BOOST_REQUIRE_EQUAL( client->number(), before );
+        BOOST_REQUIRE( isPending( selectorTx ) );
+        return;
+    }
+
+    BOOST_REQUIRE_EQUAL( client->number(), before + 1 );
+    BOOST_REQUIRE( f.blockHashes( before + 1 ).empty() );
+    BOOST_REQUIRE( !isPending( selectorTx ) );
+    BOOST_REQUIRE( isPending( other ) );
+}
+
+namespace {
+
+// the bytes of _tx with a signature that cannot be valid (v = 29). Parsed from a block it is an
+// invalid transaction that is still flagged as CTX when its data starts with the selector
+bytes withBrokenSignature( Transaction const& _tx ) {
+    RLPStream s;
+    s.appendList( 9 );
+    s << _tx.nonce() << _tx.gasPrice() << _tx.gas() << _tx.to() << _tx.value() << _tx.data();
+    s << 29 << u256( _tx.signature().r ) << u256( _tx.signature().s );
+    return s.out();
+}
+
+Transaction parsedFromBlock( bytes const& _data ) {
+    return Transaction( _data, CheckTransaction::Everything, true,
+        EIP1559TransactionsPatch::isEnabledInWorkingBlock(),
+        InvalidTransactionFormatPatch::isEnabledInWorkingBlock(),
+        BerlinForkPatch::isEnabledInWorkingBlock(), Bite2Patch::isEnabledInWorkingBlock() );
+}
+
+}  // namespace
+
+// a copy of the pending CTX with a broken signature in the CTX section: invalid, flagged as CTX.
+// It does not match, nothing runs, and the pending CTX runs in the next block
+BOOST_AUTO_TEST_CASE( ctxSectionInvalidEntryFlaggedAsCTX ) {
+    CTXBlockFixture f( true );
+    auto& client = f.fixture.client;
+    Transaction a = f.queueCTX( 1 );
+
+    bytes broken = withBrokenSignature( a );
+    Transaction parsed = parsedFromBlock( broken );
+    BOOST_REQUIRE( parsed.isInvalid() );
+    BOOST_REQUIRE( parsed.isCTX() );
+
+    ConsensusExtFace::Transactions txns;
+    txns.pushBackCTX( broken );
+    auto ctxMap = std::make_shared< DecryptedCTXTxsMap >();
+    ctxMap->emplace( 0, DecryptedCTXArgs{} );
+
+    unsigned before = client->number();
+    BOOST_REQUIRE_NO_THROW( f.fixture.stub->createBlock( txns,
+        DecryptedTransactions{ ctxMap, std::make_shared< DecryptedRegularTxsMap >() }, utcTime(),
+        before + 1 ) );
+
+    BOOST_REQUIRE_EQUAL( client->number(), before + 1 );
+    BOOST_REQUIRE( f.blockHashes( before + 1 ).empty() );
+    BOOST_REQUIRE( f.pendingCTXHashes() == std::vector< h256 >( { a.sha3() } ) );
+
+    f.createBlock( { a }, {} );
+    BOOST_REQUIRE_EQUAL( client->number(), before + 2 );
+    BOOST_REQUIRE( f.blockHashes( before + 2 ) == TransactionHashes( { a.sha3() } ) );
+    BOOST_REQUIRE( f.pendingCTXHashes().empty() );
+}
+
+// the same entry among the regular transactions: left out like any other CTX found there
+BOOST_AUTO_TEST_CASE( regularSectionInvalidEntryFlaggedAsCTX ) {
+    CTXBlockFixture f( true );
+    auto& client = f.fixture.client;
+    Transaction a = f.queueCTX( 1 );
+    Transaction plain = f.plainTransfer();
+
+    ConsensusExtFace::Transactions txns;
+    txns.pushBackRegular( plain.toBytes() );
+    txns.pushBackRegular( withBrokenSignature( a ) );
+
+    unsigned before = client->number();
+    BOOST_REQUIRE_NO_THROW( f.fixture.stub->createBlock( txns,
+        DecryptedTransactions{ std::make_shared< DecryptedCTXTxsMap >(),
+            std::make_shared< DecryptedRegularTxsMap >() },
+        utcTime(), before + 1 ) );
+
+    BOOST_REQUIRE_EQUAL( client->number(), before + 1 );
+    BOOST_REQUIRE( f.blockHashes( before + 1 ) == TransactionHashes( { plain.sha3() } ) );
+    BOOST_REQUIRE( f.pendingCTXHashes() == std::vector< h256 >( { a.sha3() } ) );
+}
+
+// a block built from what this node proposes is imported as proposed: the CTX section is the
+// front of the queue up to the block gas limit, and nothing of it is cut
+BOOST_AUTO_TEST_CASE( proposedCTXSectionIsNotCut ) {
+    CTXBlockFixture f( true, { { "gasLimit", "3000000" } } );
+    auto& client = f.fixture.client;
+
+    // a and b fit a block together, c does not fit with them
+    Transaction a = f.queueCTX( 1, 0, 100000 );
+    Transaction b = f.queueCTX( 2, 0, 2800000 );
+    Transaction c = f.queueCTX( 3, 0, 200000 );
+
+    ConsensusExtFace::Transactions proposal = f.fixture.stub->pendingTransactions( 100 );
+    BOOST_REQUIRE_EQUAL( proposal.sizeCTX(), 2 );
+    BOOST_REQUIRE_EQUAL( proposal.size(), 2 );
+    BOOST_REQUIRE( proposal.at( 0 ) == a.toBytes() );
+    BOOST_REQUIRE( proposal.at( 1 ) == b.toBytes() );
+
+    auto ctxMap = std::make_shared< DecryptedCTXTxsMap >();
+    for ( size_t i = 0; i < proposal.sizeCTX(); ++i )
+        ctxMap->emplace( i, DecryptedCTXArgs{} );
+
+    unsigned before = client->number();
+    BOOST_REQUIRE_NO_THROW( f.fixture.stub->createBlock( proposal,
+        DecryptedTransactions{ ctxMap, std::make_shared< DecryptedRegularTxsMap >() }, utcTime(),
+        before + 1 ) );
+
+    BOOST_REQUIRE_EQUAL( client->number(), before + 1 );
+    BOOST_REQUIRE( f.blockHashes( before + 1 ) == TransactionHashes( { a.sha3(), b.sha3() } ) );
+    BOOST_REQUIRE( f.pendingCTXHashes() == std::vector< h256 >( { c.sha3() } ) );
+}
+
+// the pending CTXs are loaded back when the node starts again
+BOOST_AUTO_TEST_CASE( ctxQueueReloadedOnRestart ) {
+    CTXBlockFixture f( true );
+    BOOST_REQUIRE( !SingleStateCommitPerBlockPatch::isEnabledInWorkingBlock() );
+
+    Transaction a = f.queueCTX( 1 ), b = f.queueCTX( 2 ), c = f.queueCTX( 3 );
+
+    // a runs, b and c stay pending and are saved with the block
+    unsigned before = f.fixture.client->number();
+    f.createBlock( { a }, {} );
+    BOOST_REQUIRE_EQUAL( f.fixture.client->number(), before + 1 );
+    BOOST_REQUIRE( f.pendingCTXHashes() == std::vector< h256 >( { b.sha3(), c.sha3() } ) );
+
+    // stop the node and start a new one on the same data
+    f.restartNode();
+
+    BOOST_REQUIRE_EQUAL( f.fixture.client->number(), before + 1 );
+    auto reloaded = f.fixture.client->debugGetPendingBITE2Transactions();
+    BOOST_REQUIRE_EQUAL( reloaded.size(), 2 );
+    BOOST_REQUIRE( reloaded[0].sha3() == b.sha3() );
+    BOOST_REQUIRE( reloaded[1].sha3() == c.sha3() );
+    BOOST_REQUIRE( reloaded[0].isCTX() );
+    BOOST_REQUIRE_EQUAL( reloaded[0].getCTXOrigin(), h256( 2 ) );
+    BOOST_REQUIRE_EQUAL( reloaded[1].getCTXOrigin(), h256( 3 ) );
+
+    // the restarted node runs the next CTX block like every other node
+    f.createBlock( { b, c }, {} );
+    BOOST_REQUIRE_EQUAL( f.fixture.client->number(), before + 2 );
+    BOOST_REQUIRE( f.blockHashes( before + 2 ) == TransactionHashes( { b.sha3(), c.sha3() } ) );
+    BOOST_REQUIRE( f.pendingCTXHashes().empty() );
+    BOOST_REQUIRE_EQUAL( f.fixture.client->ctxOrigin( b.sha3() ), h256( 2 ) );
+    BOOST_REQUIRE_EQUAL( f.fixture.client->ctxOrigin( c.sha3() ), h256( 3 ) );
+}
+
+// the pending CTX in the CTX section and a copy of it among the regular transactions: it runs once
+BOOST_AUTO_TEST_CASE( sameCTXInBothSections ) {
+    CTXBlockFixture f( true );
+    auto& client = f.fixture.client;
+    Transaction a = f.queueCTX( 1 );
+    Transaction plain = f.plainTransfer();
+
+    unsigned before = client->number();
+    f.createBlock( { a }, { plain, a } );
+
+    BOOST_REQUIRE_EQUAL( client->number(), before + 1 );
+    BOOST_REQUIRE( f.blockHashes( before + 1 ) == TransactionHashes( { a.sha3(), plain.sha3() } ) );
+    BOOST_REQUIRE( f.pendingCTXHashes().empty() );
+    BOOST_REQUIRE_EQUAL( client->ctxOrigin( a.sha3() ), h256( 1 ) );
+    BOOST_REQUIRE_GT( client->localisedTransactionReceipt( a.sha3() ).gasUsed(), 0 );
+}
+
+// a CTX that already ran, sent again in front of the pending ones
+BOOST_DATA_TEST_CASE( ctxSectionReplaysExecutedCTX, hardeningVariants, hardening ) {
+    CTXBlockFixture f( hardening );
+    auto& client = f.fixture.client;
+    Transaction a = f.queueCTX( 1 ), b = f.queueCTX( 2 );
+
+    unsigned before = client->number();
+    f.createBlock( { a }, {} );
+    BOOST_REQUIRE_EQUAL( client->number(), before + 1 );
+    BOOST_REQUIRE( f.blockHashes( before + 1 ) == TransactionHashes( { a.sha3() } ) );
+    BOOST_REQUIRE( f.pendingCTXHashes() == std::vector< h256 >( { b.sha3() } ) );
+
+    f.createBlock( { a, b }, {} );
+    if ( !hardening ) {
+        BOOST_REQUIRE_EQUAL( client->number(), before + 1 );
+        BOOST_REQUIRE( f.pendingCTXHashes() == std::vector< h256 >( { b.sha3() } ) );
+        return;
+    }
+
+    // a does not run again, and b behind it waits for the next block
+    BOOST_REQUIRE_EQUAL( client->number(), before + 2 );
+    BOOST_REQUIRE( f.blockHashes( before + 2 ).empty() );
+    BOOST_REQUIRE( f.pendingCTXHashes() == std::vector< h256 >( { b.sha3() } ) );
+
+    f.createBlock( { b }, {} );
+    BOOST_REQUIRE_EQUAL( client->number(), before + 3 );
+    BOOST_REQUIRE( f.blockHashes( before + 3 ) == TransactionHashes( { b.sha3() } ) );
+    BOOST_REQUIRE( f.pendingCTXHashes().empty() );
+    BOOST_REQUIRE_EQUAL( client->ctxOrigin( b.sha3() ), h256( 2 ) );
+}
+
+// the front CTX twice in the CTX section
+BOOST_DATA_TEST_CASE( ctxSectionDuplicateEntry, hardeningVariants, hardening ) {
+    CTXBlockFixture f( hardening );
+    auto& client = f.fixture.client;
+    Transaction a = f.queueCTX( 1 ), b = f.queueCTX( 2 );
+
+    unsigned before = client->number();
+    f.createBlock( { a, a, b }, {} );
+
+    if ( !hardening ) {
+        BOOST_REQUIRE_EQUAL( client->number(), before );
+        BOOST_REQUIRE( f.pendingCTXHashes() == std::vector< h256 >( { a.sha3(), b.sha3() } ) );
+        return;
+    }
+
+    BOOST_REQUIRE_EQUAL( client->number(), before + 1 );
+    BOOST_REQUIRE( f.blockHashes( before + 1 ) == TransactionHashes( { a.sha3() } ) );
+    BOOST_REQUIRE( f.pendingCTXHashes() == std::vector< h256 >( { b.sha3() } ) );
+}
+
+// no decryption result for a CTX section entry that is left out: the block is still imported
+BOOST_AUTO_TEST_CASE( noDecryptionResultForLeftOutCTX ) {
+    CTXBlockFixture f( true );
+    auto& client = f.fixture.client;
+    Transaction a = f.queueCTX( 1 );
+    Transaction unknown = makeTestCTX( KeyPair::create().address() );
+
+    ConsensusExtFace::Transactions txns;
+    txns.pushBackCTX( a.toBytes() );
+    txns.pushBackCTX( unknown.toBytes() );
+    auto ctxMap = std::make_shared< DecryptedCTXTxsMap >();
+    ctxMap->emplace( 0, DecryptedCTXArgs{} );  // nothing for index 1
+
+    unsigned before = client->number();
+    BOOST_REQUIRE_NO_THROW( f.fixture.stub->createBlock( txns,
+        DecryptedTransactions{ ctxMap, std::make_shared< DecryptedRegularTxsMap >() }, utcTime(),
+        before + 1 ) );
+
+    BOOST_REQUIRE_EQUAL( client->number(), before + 1 );
+    BOOST_REQUIRE( f.blockHashes( before + 1 ) == TransactionHashes( { a.sha3() } ) );
+    BOOST_REQUIRE( f.pendingCTXHashes().empty() );
+}
+
+// without Bite2Patch nothing is a CTX: a transaction whose data starts with the CTX selector is
+// an ordinary one and runs, whether the hardening patch is on or not
+BOOST_DATA_TEST_CASE( hardeningWithoutBite2Patch, hardeningVariants, hardening ) {
+    SkaleHostFixture fixture( std::map< std::string, std::string >(
+        { { "protocolHardeningV1PatchTimestamp", hardening ? "1" : "0" } } ) );
+    auto& client = fixture.client;
+    BOOST_REQUIRE( !Bite2Patch::isEnabledInWorkingBlock() );
+    BOOST_REQUIRE_EQUAL(
+        ProtocolHardeningV1Patch::isEnabledWhen( client->blockInfo( LatestBlock ).timestamp() ),
+        hardening );
+
+    auto transfer = [&]( bytes const& _data, u256 _nonceOffset ) {
+        Json::Value json;
+        json["from"] = toJS( fixture.coinbase.address() );
+        json["to"] = toJS( KeyPair::create().address() );
+        json["value"] = jsToDecimal( toJS( 1000 * dev::eth::szabo ) );
+        json["gasPrice"] = jsToDecimal( toJS( 100 * dev::eth::shannon ) );
+        json["gas"] = "200000";
+        json["data"] = toJS( _data );
+        TransactionSkeleton ts = toTransactionSkeleton( json );
+        ts = client->populateTransactionWithDefaults( ts );
+        ts.nonce += _nonceOffset;
+        return Transaction( ts, fixture.accountHolder->authenticate( ts ).second );
+    };
+    Transaction plain = transfer( bytes(), 0 );
+    Transaction selectorTx = transfer( makeTestCTX( Address( 1 ) ).data(), 1 );
+    BOOST_REQUIRE( !selectorTx.isCTX() );
+
+    ConsensusExtFace::Transactions txns;
+    txns.pushBackRegular( plain.toBytes() );
+    txns.pushBackRegular( selectorTx.toBytes() );
+
+    unsigned before = client->number();
+    BOOST_REQUIRE_NO_THROW( fixture.stub->createBlock( txns,
+        DecryptedTransactions{ std::make_shared< DecryptedCTXTxsMap >(),
+            std::make_shared< DecryptedRegularTxsMap >() },
+        utcTime(), before + 1 ) );
+
+    BOOST_REQUIRE_EQUAL( client->number(), before + 1 );
+    BOOST_REQUIRE( static_cast< Interface* >( client.get() )->transactionHashes( before + 1 ) ==
+                   TransactionHashes( { plain.sha3(), selectorTx.sha3() } ) );
+    BOOST_REQUIRE_GT( client->localisedTransactionReceipt( selectorTx.sha3() ).gasUsed(), 0 );
+}
+
+// the patch is read from the last committed block, not from the block being imported
+BOOST_AUTO_TEST_CASE( hardeningGatedOnParentTimestamp ) {
+    // the activation is between the genesis and now: the first block is after it, its parent
+    // (the genesis) is not
+    const uint64_t now = std::time( NULL );
+    CTXBlockFixture f(
+        std::to_string( now - 5 ), { { "genesisTimestamp", std::to_string( now - 10 ) } } );
+    auto& client = f.fixture.client;
+    BOOST_REQUIRE(
+        !ProtocolHardeningV1Patch::isEnabledWhen( client->blockInfo( LatestBlock ).timestamp() ) );
+
+    Transaction a = f.queueCTX( 1 ), b = f.queueCTX( 2 );
+
+    // the block is after the activation, but its parent is not: the old rule refuses it
+    unsigned before = client->number();
+    f.createBlock( { b }, {} );
+    BOOST_REQUIRE_EQUAL( client->number(), before );
+
+    f.createBlock( { a }, {} );
+    BOOST_REQUIRE_EQUAL( client->number(), before + 1 );
+    BOOST_REQUIRE(
+        ProtocolHardeningV1Patch::isEnabledWhen( client->blockInfo( LatestBlock ).timestamp() ) );
+
+    // its parent is after the activation now: the new rule applies
+    Transaction unknown = makeTestCTX( KeyPair::create().address() );
+    f.createBlock( { unknown, b }, {} );
+    BOOST_REQUIRE_EQUAL( client->number(), before + 2 );
+    BOOST_REQUIRE( f.blockHashes( before + 2 ).empty() );
+    BOOST_REQUIRE( f.pendingCTXHashes() == std::vector< h256 >( { b.sha3() } ) );
 }
 #endif  // BITE && !FAIR
 
