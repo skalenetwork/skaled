@@ -1443,15 +1443,15 @@ ETH_REGISTER_PRECOMPILED( encryptTE )
         // Use caller's address as the associated data for TE
         auto scAddressBytes = _ctx.from.asBytes();
 
-        // Build EncryptMetaData with seed and SC address as TE AAD
-        libBLS::EncryptMetaData metaData;
-        metaData.seed = libBLS::Seed256{ seedArray };
+        // Build EncryptMetaData with SC address as TE AAD. The version defines the output bytes, so
+        // changing it needs a patch timestamp
+        libBLS::EncryptMetaData metaData( libBLS::EncryptionVersion::V0 );
         metaData.associatedDataTE =
             std::vector< uint8_t >( scAddressBytes.begin(), scAddressBytes.end() );
 
-        // encrypt using threshold encryption
-        libBLS::Ciphertext ciphertext =
-            libBLS::ThresholdEncryption::encrypt( dataToEncrypt, publicKeys, metaData );
+        // encrypt using threshold encryption; the seed makes the result the same on all nodes
+        libBLS::Ciphertext ciphertext = libBLS::ThresholdEncryption::encryptDeterministic(
+            dataToEncrypt, publicKeys, libBLS::Seed256{ seedArray }, metaData );
 
         // Return: RLP List [epochId, ciphertext]
         uint64_t epochId = g_skaleHost->client().getCurrentEpochId();

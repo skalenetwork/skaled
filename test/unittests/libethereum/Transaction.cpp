@@ -623,7 +623,8 @@ BOOST_AUTO_TEST_CASE( constructBITETxnFromRlp ) {
     dev::bytes messageBytes = prepareBITEDataRlp( toAddress, dev::fromHex( data ) );
 
     // Building valid BITE transaction
-    auto encryptedMessage = libBLS::ThresholdEncryption::encrypt( messageBytes, publicKey );
+    auto encryptedMessage = libBLS::ThresholdEncryption::encrypt(
+        messageBytes, publicKey, libBLS::EncryptMetaData( libBLS::EncryptionVersion::V0 ) );
     auto encryptedAESKeyRaw = encryptedMessage.getKeys()[0].toBytes();
     dev::bytes encryptedAESKeyBytes( encryptedAESKeyRaw.begin(), encryptedAESKeyRaw.end() );
     auto encryptedDataBytes = encryptedMessage.getData();
@@ -663,7 +664,8 @@ BOOST_AUTO_TEST_CASE( constructBITETxnFromRlp ) {
 
     // Invalid ciphered key
     encryptedMessage.keys = { libBLS::CipheredKey( libBLS::algebra::G2Point::random(),
-        encryptedMessage.keys[0].V, libBLS::algebra::G1Point::random() ) };
+        encryptedMessage.keys[0].V, libBLS::algebra::G1Point::random(), true,
+        libBLS::TEVersion::V0 ) };
     auto invalidEncryptedAESKeyRaw = encryptedMessage.getKeys()[0].toBytes();
     dev::bytes invalidEncryptedAESKey(
         invalidEncryptedAESKeyRaw.begin(), invalidEncryptedAESKeyRaw.end() );
@@ -724,6 +726,35 @@ BOOST_AUTO_TEST_CASE( constructBITETxnFromRlp ) {
         dev::eth::BITETransactionTooShort );
 }
 
+BOOST_AUTO_TEST_CASE( BITETxnAcceptsOnlyEncryptionVersion0 ) {
+    uint64_t epochId = 5;
+
+    libBLS::init();
+    std::vector< libBLS::TEPublicKey > twoKeys = { libBLS::TEPublicKey::random(),
+        libBLS::TEPublicKey::random() };
+    std::vector< libBLS::TEPublicKey > oneKey = { twoKeys[0] };
+
+    dev::bytes messageBytes =
+        prepareBITEDataRlp( dev::Address::random(), dev::h256::random().asBytes() );
+
+    auto validate = [&]( const dev::bytes& _ciphertext ) {
+        dev::bytes txnRlp = createTestTransactionRlp( prepareBITEPayloadRlp( epochId, _ciphertext ),
+            dev::Address( std::string( BITE_ADDRESS_AS_STRING ) ) );
+        Transaction txn( txnRlp, dev::eth::CheckTransaction::Everything, false, true, true );
+        BOOST_REQUIRE( txn.isBite() );
+        txn.checkAndValidateBITETransaction( epochId );
+    };
+
+    for ( const auto& publicKeys : { oneKey, twoKeys } ) {
+        auto v0 = libBLS::ThresholdEncryption::encrypt(
+            messageBytes, publicKeys, libBLS::EncryptMetaData( libBLS::EncryptionVersion::V0 ) );
+        auto v1 = libBLS::ThresholdEncryption::encrypt(
+            messageBytes, publicKeys, libBLS::EncryptMetaData( libBLS::EncryptionVersion::V1 ) );
+        BOOST_REQUIRE_NO_THROW( validate( v0.toBytes() ) );
+        BOOST_REQUIRE_THROW( validate( v1.toBytes() ), dev::eth::InvalidBITETransaction );
+    }
+}
+
 BOOST_AUTO_TEST_CASE( constructBITETxnWithTwoPayloads ) {
     uint64_t epochId1 = 5;
     uint64_t epochId2 = epochId1 + 1;
@@ -738,8 +769,8 @@ BOOST_AUTO_TEST_CASE( constructBITETxnWithTwoPayloads ) {
     std::string data = dev::h256::random().hex();
     dev::bytes messageBytes = prepareBITEDataRlp( toAddress, dev::fromHex( data ) );
 
-    auto encryptedMessage =
-        libBLS::ThresholdEncryption::encrypt( messageBytes, { publicKey1, publicKey2 } );
+    auto encryptedMessage = libBLS::ThresholdEncryption::encrypt( messageBytes,
+        { publicKey1, publicKey2 }, libBLS::EncryptMetaData( libBLS::EncryptionVersion::V0 ) );
     auto encryptedBITEDataBytes = encryptedMessage.toBytes();
 
     // Create payload with 2 epoch ids
@@ -799,7 +830,8 @@ BOOST_AUTO_TEST_CASE( constructBITETxnWithTwoPayloads ) {
     // epochId doesn't match and only 1 encrypted AES keys
     libBLS::TEPublicKey publicKey3 = libBLS::TEPublicKey::random();
 
-    auto encryptedMessage1Key = libBLS::ThresholdEncryption::encrypt( messageBytes, publicKey3 );
+    auto encryptedMessage1Key = libBLS::ThresholdEncryption::encrypt(
+        messageBytes, publicKey3, libBLS::EncryptMetaData( libBLS::EncryptionVersion::V0 ) );
     auto encryptedBITEDataBytes1Key = encryptedMessage1Key.toBytes();
 
     RLPStream mismatchPayload;
@@ -822,12 +854,13 @@ BOOST_AUTO_TEST_CASE( constructBITETxnWithTwoPayloads ) {
     BOOST_REQUIRE_NO_THROW( mismatchBITETxn.checkAndValidateBITETransaction( epochId2 ) );
 
     // 2 encrypted AES keys submitted, but one key is corrupt
-    auto corruptEncryptedMessage =
-        libBLS::ThresholdEncryption::encrypt( messageBytes, { publicKey1, publicKey2 } );
+    auto corruptEncryptedMessage = libBLS::ThresholdEncryption::encrypt( messageBytes,
+        { publicKey1, publicKey2 }, libBLS::EncryptMetaData( libBLS::EncryptionVersion::V0 ) );
 
     // Corrupt the first key by replacing it with a random one
-    corruptEncryptedMessage.keys[0] = libBLS::CipheredKey( libBLS::algebra::G2Point::random(),
-        corruptEncryptedMessage.keys[0].V, libBLS::algebra::G1Point::random() );
+    corruptEncryptedMessage.keys[0] =
+        libBLS::CipheredKey( libBLS::algebra::G2Point::random(), corruptEncryptedMessage.keys[0].V,
+            libBLS::algebra::G1Point::random(), true, libBLS::TEVersion::V0 );
 
     auto corruptEncryptedBITEDataBytes = corruptEncryptedMessage.toBytes();
 

@@ -62,6 +62,12 @@ void validateBITECiphertext(
         try {
             // check that ciphertext is valid
             libBLS::Ciphertext ciphertext = libBLS::Ciphertext::fromBytes( encryptedBITEData );
+            // Accepting a newer version changes which transactions are valid and the result of
+            // submitCTX, so it needs a patch timestamp
+            if ( ciphertext.getVersion() != libBLS::TEVersion::V0 )
+                BOOST_THROW_EXCEPTION( InvalidBITETransaction() << errinfo_comment( std::string(
+                                           "BITE transaction's data is invalid: unsupported "
+                                           "encryption version" ) ) );
             // if currentEpochId = epochIdCandidate + 1, then ciphertext must have
             // 2 encrypted AES keys associated with it
             if ( epochIdCandidate != _verificationData.epochId && ciphertext.getKeys().size() != 2 )

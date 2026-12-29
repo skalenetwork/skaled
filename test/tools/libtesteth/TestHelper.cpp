@@ -776,13 +776,12 @@ bytes buildDeterministicCiphertext( u256 blockRandom, uint64_t counter,
     std::copy_n( seedBytes.begin(), libBLS::AES_256_KEY_SIZE_BYTES, seed.begin() );
 
     bytes scAddressBytes = dev::Address().asBytes();
-    libBLS::EncryptMetaData metaData;
-    metaData.seed = libBLS::Seed256{ seed };
+    libBLS::EncryptMetaData metaData( libBLS::EncryptionVersion::V0 );
     metaData.associatedDataTE =
         std::vector< uint8_t >( scAddressBytes.begin(), scAddressBytes.end() );
 
-    libBLS::Ciphertext ciphertext =
-        libBLS::ThresholdEncryption::encrypt( dataToEncrypt, publicKeys, metaData );
+    libBLS::Ciphertext ciphertext = libBLS::ThresholdEncryption::encryptDeterministic(
+        dataToEncrypt, publicKeys, libBLS::Seed256{ seed }, metaData );
     return ciphertext.toBytes();
 };
 

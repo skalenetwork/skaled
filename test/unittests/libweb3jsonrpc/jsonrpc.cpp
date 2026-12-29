@@ -7274,7 +7274,7 @@ BOOST_AUTO_TEST_CASE( importInvalidBITETransaction ) {
     u256 epochId = biteInfo[0]["epochId"].asUInt64();
 
     auto encryptedMessage =
-        libBLS::ThresholdEncryption::encrypt( messageBytes, libBLS::TEPublicKey( blsPublicKey, libBLS::Base::HEXA ) );
+        libBLS::ThresholdEncryption::encrypt( messageBytes, libBLS::TEPublicKey( blsPublicKey, libBLS::Base::HEXA ), libBLS::EncryptMetaData( libBLS::EncryptionVersion::V0 ) );
     auto encryptedBytes = encryptedMessage.toBytes();
 
     auto dataField = formBITEPayloadRlp( epochId, encryptedBytes );
@@ -7403,7 +7403,7 @@ BOOST_AUTO_TEST_CASE( importInvalidBITETransaction ) {
     libBLS::TEPublicKey publicKey2 = libBLS::TEPublicKey::random();
     u256 epochId2 = epochId + 5;
 
-    encryptedMessage = libBLS::ThresholdEncryption::encrypt( messageBytes, { libBLS::TEPublicKey( blsPublicKey, libBLS::Base::HEXA ), publicKey2 } );
+    encryptedMessage = libBLS::ThresholdEncryption::encrypt( messageBytes, { libBLS::TEPublicKey( blsPublicKey, libBLS::Base::HEXA ), publicKey2 }, libBLS::EncryptMetaData( libBLS::EncryptionVersion::V0 ) );
     auto encryptedBITEDataBytes = encryptedMessage.toBytes();
 
     // Create payload with 2 encrypted AES keys
@@ -7441,7 +7441,7 @@ BOOST_AUTO_TEST_CASE( importInvalidBITETransaction ) {
     // epochId doesn't match and only 1 encrypted AES keys
     libBLS::TEPublicKey publicKey3 = libBLS::TEPublicKey::random();
 
-    auto encryptedMessage1Key = libBLS::ThresholdEncryption::encrypt( messageBytes, publicKey3 );
+    auto encryptedMessage1Key = libBLS::ThresholdEncryption::encrypt( messageBytes, publicKey3, libBLS::EncryptMetaData( libBLS::EncryptionVersion::V0 ) );
     auto encryptedBITEDataBytes1Key = encryptedMessage1Key.toBytes();
 
     RLPStream mismatchPayload;
@@ -7459,13 +7459,15 @@ BOOST_AUTO_TEST_CASE( importInvalidBITETransaction ) {
                          jsonrpc::JsonRpcException );
 
     // 2 encrypted AES keys submitted, but one key is corrupt
-    auto corruptEncryptedMessage = libBLS::ThresholdEncryption::encrypt( messageBytes, { libBLS::TEPublicKey( blsPublicKey, libBLS::Base::HEXA ), publicKey2 } );
+    auto corruptEncryptedMessage = libBLS::ThresholdEncryption::encrypt( messageBytes, { libBLS::TEPublicKey( blsPublicKey, libBLS::Base::HEXA ), publicKey2 }, libBLS::EncryptMetaData( libBLS::EncryptionVersion::V0 ) );
 
     // Corrupt the first key by replacing it with a random one
     corruptEncryptedMessage.keys[0] = libBLS::CipheredKey(
         libBLS::algebra::G2Point::random(),
         corruptEncryptedMessage.keys[0].V,
-        libBLS::algebra::G1Point::random()
+        libBLS::algebra::G1Point::random(),
+        true,
+        libBLS::TEVersion::V0
     );
 
     auto corruptEncryptedBITEDataBytes = corruptEncryptedMessage.toBytes();
@@ -7509,7 +7511,7 @@ BOOST_AUTO_TEST_CASE( BITETransactionCouldNotBeDecrypted ) {
     u256 epochId = biteInfo[0]["epochId"].asUInt64();
 
     auto ciphertext =
-        libBLS::ThresholdEncryption::encrypt( messageBytes, libBLS::TEPublicKey( blsPublicKey, libBLS::Base::HEXA ) );
+        libBLS::ThresholdEncryption::encrypt( messageBytes, libBLS::TEPublicKey( blsPublicKey, libBLS::Base::HEXA ), libBLS::EncryptMetaData( libBLS::EncryptionVersion::V0 ) );
     auto ciphertextBytes = ciphertext.toBytes();
 
     // spoil random element in decryptedData
