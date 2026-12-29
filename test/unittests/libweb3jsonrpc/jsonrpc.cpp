@@ -2457,6 +2457,21 @@ BOOST_AUTO_TEST_CASE( revert_message_with_false_length ) {
     Json::Value receipt = fixture.rpcClient->eth_getTransactionReceipt( txHash );
     BOOST_REQUIRE_EQUAL( receipt["status"].asString(), "0x0" );
     BOOST_REQUIRE_EQUAL( receipt["revertReason"].asString(), "test" );
+
+#ifdef HISTORIC_STATE
+    // PUSH1 112, PUSH1 12, PUSH1 0, CODECOPY, PUSH1 112, PUSH1 0, RETURN, and the code to deploy
+    create["data"] = "0x6070600c60003960706000f3" + code.substr( 2 );
+    txHash = fixture.rpcClient->eth_sendTransaction( create );
+    dev::eth::mineTransaction( *( fixture.client ), 1 );
+    receipt = fixture.rpcClient->eth_getTransactionReceipt( txHash );
+
+    Json::Value traceOptions;
+    traceOptions["tracer"] = "callTracer";
+    Json::Value trace = fixture.client->traceCall( fixture.coinbase.address(), 0,
+        jsToAddress( receipt["contractAddress"].asString() ), bytes(), Invalid256, 0,
+        fixture.client->number(), traceOptions );
+    BOOST_REQUIRE_EQUAL( trace["revertReason"].asString(), "test" );
+#endif
 }
 
 // Sends a request body as is and returns what the server answered. The HTTP client reports
