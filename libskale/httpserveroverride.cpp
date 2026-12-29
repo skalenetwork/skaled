@@ -71,6 +71,8 @@
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
 
+#include <boost/exception/diagnostic_information.hpp>
+
 #include <skutils/eth_utils.h>
 #include <skutils/multithreading.h>
 #include <skutils/network.h>
@@ -478,6 +480,11 @@ void SkaleWsPeer::onPeerUnregister() {  // peer will no longer receive onMessage
     } );
 }
 
+// An error text can quote a client or a contract, and plain dump() throws if that is not UTF-8
+static std::string dumpErrorResponse( const json& joErrorResponse ) {
+    return joErrorResponse.dump( -1, ' ', false, json::error_handler_t::replace );
+}
+
 void SkaleWsPeer::onMessage( const std::string& msg, skutils::ws::opcv eOpCode ) {
     SkaleServerOverride* pSO = pso();
     if ( pSO->isShutdownMode() ) {
@@ -544,7 +551,7 @@ void SkaleWsPeer::onMessage( const std::string& msg, skutils::ws::opcv eOpCode )
         joErrorObj["code"] = -32000;
         joErrorObj["message"] = string( e );
         joErrorResponse["error"] = joErrorObj;
-        string strResponse = joErrorResponse.dump();
+        string strResponse = dumpErrorResponse( joErrorResponse );
         pThis.get_unconst()->sendMessage( skutils::tools::trim_copy( strResponse ) );
         return;
     }
@@ -627,7 +634,7 @@ void SkaleWsPeer::onMessage( const std::string& msg, skutils::ws::opcv eOpCode )
                 joErrorObj["code"] = -32000;
                 joErrorObj["message"] = string( ex.what() );
                 joErrorResponse["error"] = joErrorObj;
-                strResponse = joErrorResponse.dump();
+                strResponse = dumpErrorResponse( joErrorResponse );
             } catch ( ... ) {
                 const char* e = "unknown exception in SkaleServerOverride";
                 BOOST_LOG( m_loggerError )
@@ -1460,8 +1467,24 @@ void SkaleRelayWS::run( skutils::ws::fn_continue_status_flag_t fnContinueStatusF
             }
         }
     } catch ( ... ) {
+        BOOST_LOG( m_loggerError )
+            << m_strSchemeUC + "/" + std::to_string( serverIndex() ) +
+                   "/ERR listener stopped: " + boost::current_exception_diagnostic_information();
     }
     m_isInLoop = false;
+}
+
+void SkaleRelayWS::onMessage(
+    skutils::ws::hdl_t hdl, skutils::ws::opcv eOpCode, const string& msg ) {
+    // called from the C code of libwebsockets, an exception that gets there stops the listener
+    try {
+        skutils::ws::server::onMessage( hdl, eOpCode, msg );
+    } catch ( ... ) {
+        BOOST_LOG( m_loggerError ) << m_strSchemeUC + "/" + std::to_string( serverIndex() ) +
+                                          "/ERR message handler failed: " +
+                                          boost::current_exception_diagnostic_information();
+        close( hdl, skutils::ws::close_status::internal_endpoint_error, "internal error" );
+    }
 }
 
 void SkaleRelayWS::waitWhileInLoop() {
