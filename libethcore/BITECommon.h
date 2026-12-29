@@ -44,6 +44,8 @@ namespace bite {
 struct BITEVerificationData {
     uint64_t epochId;
     dev::bytes aadTE;
+    // ProtocolHardeningV1Patch: version 1 ciphertexts are valid too, not only version 0
+    bool acceptEncryptionV1 = false;
 };
 
 inline bool isCiphertextValidationEnabled = false;

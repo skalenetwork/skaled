@@ -1097,7 +1097,8 @@ ETH_REGISTER_PRECOMPILED( submitCTX )( bytesConstRef _in, const PrecompiledCallC
                                                  _ctx.latestBlockTimestamp ) :
                                              g_skaleHost->client().getCurrentEpochId();
         try {
-            dev::bite::BITEVerificationData verificationData{ epochId, destination.asBytes() };
+            dev::bite::BITEVerificationData verificationData{ epochId, destination.asBytes(),
+                ProtocolHardeningV1Patch::isEnabledWhen( _ctx.latestBlockTimestamp ) };
             auto [rlpData, count] = abiEncodedArraysToRlp( txnData, verificationData );
             rlpEncodedData = std::move( rlpData );
             encryptedArgsCount = count;
@@ -1259,7 +1260,8 @@ ETH_REGISTER_PRECOMPILED( getRandomWalletAndSignatureForCTX )
         dev::bytes rlpEncodedData;
         size_t encryptedArgsCount = 0;
         try {
-            dev::bite::BITEVerificationData verificationData{ 0, destination.asBytes() };
+            dev::bite::BITEVerificationData verificationData{ 0, destination.asBytes(),
+                ProtocolHardeningV1Patch::isEnabledWhen( _ctx.latestBlockTimestamp ) };
             auto [rlpData, count] = abiEncodedArraysToRlp( data, verificationData );
             rlpEncodedData = std::move( rlpData );
             encryptedArgsCount = count;
@@ -1444,8 +1446,11 @@ ETH_REGISTER_PRECOMPILED( encryptTE )
         auto scAddressBytes = _ctx.from.asBytes();
 
         // Build EncryptMetaData with SC address as TE AAD. The version defines the output bytes, so
-        // changing it needs a patch timestamp
-        libBLS::EncryptMetaData metaData( libBLS::EncryptionVersion::V0 );
+        // all nodes have to switch at the same block
+        libBLS::EncryptMetaData metaData(
+            ProtocolHardeningV1Patch::isEnabledWhen( _ctx.latestBlockTimestamp ) ?
+                libBLS::EncryptionVersion::V1 :
+                libBLS::EncryptionVersion::V0 );
         metaData.associatedDataTE =
             std::vector< uint8_t >( scAddressBytes.begin(), scAddressBytes.end() );
 

@@ -2350,8 +2350,8 @@ BOOST_AUTO_TEST_CASE( submitCTX_validateBITECiphertext_Failure ) {
     BOOST_REQUIRE( !res.first );
     BOOST_REQUIRE_EQUAL( dev::fromBigEndian< dev::u256 >( res.second ), dev::bite::SubmitCTXStatus::ABI_TO_RLP_CONVERSION_FAILED );
 
-    // Same check for a newer encryption version. Version 0 with the same AAD is accepted, so only
-    // the version can make it fail
+    // Version 1 is accepted only once ProtocolHardeningV1Patch is enabled for the latest block (its
+    // timestamp is 1 in this config), version 0 always
     for ( auto version : { libBLS::EncryptionVersion::V0, libBLS::EncryptionVersion::V1 } ) {
         libBLS::EncryptMetaData versionedMetadata( version );
         versionedMetadata.associatedDataTE = destination.asBytes();
@@ -2380,15 +2380,17 @@ BOOST_AUTO_TEST_CASE( submitCTX_validateBITECiphertext_Failure ) {
         input += toBigEndian( u256( txnData.size() ) );
         input += txnData;
 
-        res = exec( bytesConstRef( input.data(), input.size() ), ctx );
+        for ( int64_t latestBlockTimestamp : { 0, 1 } ) {
+            PrecompiledCallContext versionedCtx = { 2, latestBlockTimestamp, u256( 0 ),
+                dev::h256::random(), destination, true };
+            res = exec( bytesConstRef( input.data(), input.size() ), versionedCtx );
 
-        dev::u256 status = dev::fromBigEndian< dev::u256 >( res.second );
-        if ( version == libBLS::EncryptionVersion::V0 ) {
-            BOOST_REQUIRE_NE( status,
-                dev::u256( dev::bite::SubmitCTXStatus::ABI_TO_RLP_CONVERSION_FAILED ) );
-        } else {
-            BOOST_REQUIRE( !res.first );
-            BOOST_REQUIRE_EQUAL( status, dev::bite::SubmitCTXStatus::ABI_TO_RLP_CONVERSION_FAILED );
+            bool isAccepted = version == libBLS::EncryptionVersion::V0 ||
+                              ProtocolHardeningV1Patch::isEnabledWhen( latestBlockTimestamp );
+            dev::u256 status = dev::fromBigEndian< dev::u256 >( res.second );
+            BOOST_REQUIRE_EQUAL(
+                status != dev::u256( dev::bite::SubmitCTXStatus::ABI_TO_RLP_CONVERSION_FAILED ),
+                isAccepted );
         }
     }
 }

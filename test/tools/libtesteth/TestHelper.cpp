@@ -769,14 +769,15 @@ h256 buildDeterministicRandomForEncryption( dev::u256 blockRandom, uint64_t coun
 
 
 bytes buildDeterministicCiphertext( u256 blockRandom, uint64_t counter, 
-    std::vector< libBLS::TEPublicKey > const& publicKeys, bytes const& dataToEncrypt ) {
+    std::vector< libBLS::TEPublicKey > const& publicKeys, bytes const& dataToEncrypt,
+    libBLS::EncryptionVersion version ) {
     dev::h256 seedHash = test::buildDeterministicRandomForEncryption( blockRandom, counter );
     bytes seedBytes = seedHash.asBytes();
     std::array< uint8_t, libBLS::AES_256_KEY_SIZE_BYTES > seed;
     std::copy_n( seedBytes.begin(), libBLS::AES_256_KEY_SIZE_BYTES, seed.begin() );
 
     bytes scAddressBytes = dev::Address().asBytes();
-    libBLS::EncryptMetaData metaData( libBLS::EncryptionVersion::V0 );
+    libBLS::EncryptMetaData metaData( version );
     metaData.associatedDataTE =
         std::vector< uint8_t >( scAddressBytes.begin(), scAddressBytes.end() );
 

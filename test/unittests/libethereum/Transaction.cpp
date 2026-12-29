@@ -726,7 +726,7 @@ BOOST_AUTO_TEST_CASE( constructBITETxnFromRlp ) {
         dev::eth::BITETransactionTooShort );
 }
 
-BOOST_AUTO_TEST_CASE( BITETxnAcceptsOnlyEncryptionVersion0 ) {
+BOOST_AUTO_TEST_CASE( BITETxnEncryptionVersion ) {
     uint64_t epochId = 5;
 
     libBLS::init();
@@ -737,12 +737,12 @@ BOOST_AUTO_TEST_CASE( BITETxnAcceptsOnlyEncryptionVersion0 ) {
     dev::bytes messageBytes =
         prepareBITEDataRlp( dev::Address::random(), dev::h256::random().asBytes() );
 
-    auto validate = [&]( const dev::bytes& _ciphertext ) {
+    auto validate = [&]( const dev::bytes& _ciphertext, bool _acceptEncryptionV1 ) {
         dev::bytes txnRlp = createTestTransactionRlp( prepareBITEPayloadRlp( epochId, _ciphertext ),
             dev::Address( std::string( BITE_ADDRESS_AS_STRING ) ) );
         Transaction txn( txnRlp, dev::eth::CheckTransaction::Everything, false, true, true );
         BOOST_REQUIRE( txn.isBite() );
-        txn.checkAndValidateBITETransaction( epochId );
+        txn.checkAndValidateBITETransaction( epochId, _acceptEncryptionV1 );
     };
 
     for ( const auto& publicKeys : { oneKey, twoKeys } ) {
@@ -750,8 +750,10 @@ BOOST_AUTO_TEST_CASE( BITETxnAcceptsOnlyEncryptionVersion0 ) {
             messageBytes, publicKeys, libBLS::EncryptMetaData( libBLS::EncryptionVersion::V0 ) );
         auto v1 = libBLS::ThresholdEncryption::encrypt(
             messageBytes, publicKeys, libBLS::EncryptMetaData( libBLS::EncryptionVersion::V1 ) );
-        BOOST_REQUIRE_NO_THROW( validate( v0.toBytes() ) );
-        BOOST_REQUIRE_THROW( validate( v1.toBytes() ), dev::eth::InvalidBITETransaction );
+        BOOST_REQUIRE_NO_THROW( validate( v0.toBytes(), false ) );
+        BOOST_REQUIRE_NO_THROW( validate( v0.toBytes(), true ) );
+        BOOST_REQUIRE_THROW( validate( v1.toBytes(), false ), dev::eth::InvalidBITETransaction );
+        BOOST_REQUIRE_NO_THROW( validate( v1.toBytes(), true ) );
     }
 }
 

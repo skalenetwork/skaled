@@ -1237,7 +1237,8 @@ h256 Client::importTransaction( Transaction const& _t, TransactionBroadcast _txO
     // invalid BITE transactions should not be added to txn queue
     // only validate in production setup
     if ( dev::bite::isCiphertextValidationEnabled )
-        _t.checkAndValidateBITETransaction( historicGroupIndex );
+        _t.checkAndValidateBITETransaction( historicGroupIndex,
+            ProtocolHardeningV1Patch::isEnabledWhen( bc().info().timestamp() ) );
 
     if ( Bite2Patch::isEnabledInWorkingBlock() && _t.isCTX() ) {
         // someone tried to submit CTX through regular transaction flow
