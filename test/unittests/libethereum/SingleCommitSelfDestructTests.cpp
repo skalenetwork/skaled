@@ -18,7 +18,7 @@
 */
 /** @file SingleCommitSelfDestructTests.cpp
  * @date 2026
- * SingleCommitSelfDestructPatch: when the state is committed once per block, what a transaction
+ * ProtocolHardeningV1Patch: when the state is committed once per block, what a transaction
  * puts at the address of an account destroyed by SELFDESTRUCT earlier in the block is committed.
  */
 
@@ -149,7 +149,7 @@ public:
             { SchainPatchEnum::ContractStoragePatch, 1 },
             { SchainPatchEnum::StorageDestructionPatch, _storageDestruction ? 1 : 0 },
             { SchainPatchEnum::SingleStateCommitPerBlockPatch, 1 },
-            { SchainPatchEnum::SingleCommitSelfDestructPatch, _fixed ? _fixTimestamp : 0 } } );
+            { SchainPatchEnum::ProtocolHardeningV1Patch, _fixed ? _fixTimestamp : 0 } } );
         SchainPatch::init( m_chainParams );
         SchainPatch::useLatestBlockTimestamp( 1 );
     }
@@ -216,13 +216,6 @@ public:
 #endif  // FAIR
 
 BOOST_FIXTURE_TEST_SUITE( SingleCommitSelfDestructTests, TestOutputHelperFixture )
-
-BOOST_AUTO_TEST_CASE( patchNameMapsBothWays ) {
-    BOOST_REQUIRE( getEnumForPatchName( "SingleCommitSelfDestructPatch" ) ==
-                   SchainPatchEnum::SingleCommitSelfDestructPatch );
-    BOOST_REQUIRE_EQUAL( getPatchNameForEnum( SchainPatchEnum::SingleCommitSelfDestructPatch ),
-        "SingleCommitSelfDestructPatch" );
-}
 
 #ifndef FAIR
 

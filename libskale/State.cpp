@@ -1299,7 +1299,7 @@ std::pair< ExecutionResult, TransactionReceipt > State::execute( EnvInfo const& 
             commit( removeEmptyAccounts ? dev::eth::CommitBehaviour::RemoveEmptyAccounts :
                                           dev::eth::CommitBehaviour::KeepEmptyAccounts,
                 _envInfo.number() );
-        } else if ( SingleCommitSelfDestructPatch::isEnabledWhen(
+        } else if ( ProtocolHardeningV1Patch::isEnabledWhen(
                         _envInfo.committedBlockTimestamp() ) ) {
             deleteKilledAccounts();
         }

@@ -252,14 +252,6 @@ public:
  */
 DEFINE_SIMPLE_PATCH( SingleStateCommitPerBlockPatch );
 
-/*
- * Purpose: with SingleStateCommitPerBlockPatch, an account destroyed by SELFDESTRUCT stops existing
- * at the end of its transaction. Before, it stayed in the state cache as a dead account until the
- * block commit, which deleted whatever later transactions of the block put at its address.
- * debug_trace* block replays follow the same rule. Expects StorageDestructionPatch to be active.
- */
-DEFINE_SIMPLE_PATCH( SingleCommitSelfDestructPatch );
-
 DEFINE_SIMPLE_PATCH( ContractCreationReadOnlyPatch );
 
 /*
@@ -295,6 +287,9 @@ DEFINE_EVM_PATCH( ShanghaiForkPatch );
  * Purpose: shared activation timestamp for protocol hardening changes.
  * - FileStorage precompiled contracts: stricter path validation.
  * - Forwarded to consensus as protocolHardeningV1PatchTimestamp.
+ * - With SingleStateCommitPerBlockPatch, an account destroyed by SELFDESTRUCT stops existing at
+ *   the end of its transaction, not at the block commit, which deleted whatever later
+ *   transactions of the block put at its address. Expects StorageDestructionPatch to be active.
  * skaled compares it with the latest committed block timestamp, consensus with the
  * timestamp of the block being processed, so the two sides can switch one block apart.
  */

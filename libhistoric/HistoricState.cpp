@@ -668,7 +668,7 @@ std::pair< ExecutionResult, TransactionReceipt > HistoricState::execute(
         // should never be called since historic state is read only
         assert( false );
     case skale::Permanence::Uncommitted:
-        if ( SingleCommitSelfDestructPatch::isEnabledWhen( _envInfo.committedBlockTimestamp() ) )
+        if ( ProtocolHardeningV1Patch::isEnabledWhen( _envInfo.committedBlockTimestamp() ) )
             deleteKilledAccounts();
         break;
     case skale::Permanence::CommittedWithoutState:

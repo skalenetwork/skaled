@@ -23,7 +23,6 @@ enum class SchainPatchEnum {
     ExternalGasPatch,
     ClearPartialReceiptsPatch,
     SingleStateCommitPerBlockPatch,
-    SingleCommitSelfDestructPatch,
     InvalidTransactionFormatPatch,
     CurrentBlockRandomPatch,
     GroupIndexInitPatch,
