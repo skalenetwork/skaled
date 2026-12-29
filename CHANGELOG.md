@@ -8,11 +8,11 @@ Shanghai fork support; ML-DSA signature verification precompiled contracts.
 
 ### Breaking Changes
 
-| Patch Name               | Description                                                                                                                                                                                                 |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| MlDsaPrecompilePatch     | Enables the ML-DSA (FIPS 204) signature verification precompiled contracts at `0x1012`-`0x1014`.                                                                                                            |
-| ShanghaiForkPatch        | Enables Shanghai rules: EIP-3651 warm COINBASE, EIP-3855 PUSH0, EIP-3860 initcode metering and a 131072-byte initcode limit (2 × SKALE's 64 KiB code size), and an EIP-4895 `withdrawalsRoot` header field. |
-| ProtocolHardeningV1Patch | Enables protocol hardening changes.                                                                                                                                                                         |
+| Patch Name               | Description                                                                                                                                                                                                                                                |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MlDsaPrecompilePatch     | Enables the ML-DSA (FIPS 204) signature verification precompiled contracts at `0x1012`-`0x1014`.                                                                                                                                                           |
+| ShanghaiForkPatch        | Enables Shanghai rules: EIP-3651 warm COINBASE, EIP-3855 PUSH0, EIP-3860 initcode metering and a 131072-byte initcode limit (2 × SKALE's 64 KiB code size), and an EIP-4895 `withdrawalsRoot` header field.                                                |
+| ProtocolHardeningV1Patch | Enables protocol hardening changes. With `SingleStateCommitPerBlockPatch`, an account destroyed by `SELFDESTRUCT` stops existing at the end of its transaction instead of the block, so later transactions of the block can re-create it or send it value. |
 
 ### Added
 
@@ -30,6 +30,19 @@ Shanghai fork support; ML-DSA signature verification precompiled contracts.
 
 ### Fixed
 
+- With `SingleStateCommitPerBlockPatch`, an account destroyed by `SELFDESTRUCT` stayed in the state
+  cache as a dead account until the block commit, which deleted it together with whatever later
+  transactions of the block put at its address: a contract re-created there with `CREATE2`
+  vanished and value sent there was lost. With `ProtocolHardeningV1Patch`, activated by
+  `protocolHardeningV1PatchTimestamp` in the sChain config, the account stops existing at the
+  end of its transaction, so the accounts of the block (balance, nonce, code, storage) are those
+  a commit after each transaction gives. The block commit deletes its record, code and, with
+  `StorageDestructionPatch`, storage before it writes the accounts of later transactions. The
+  historic state and `debug_trace*` replays follow the same rule. FAIR builds do not pre-enable
+  the patch. The patch expects `StorageDestructionPatch` to be active: without it, a contract
+  re-created and destroyed again in one block loses the storage it wrote in that block. The total
+  storage usage counter is not changed by the patch: as before, it drops when a destroyed
+  contract's storage was written in the same block and stays when it was written earlier.
 - Fix binary consensus stall on split votes at minimum quorum
   ([skalenetwork/skale-consensus#1069](https://github.com/skalenetwork/skale-consensus/pull/1069))
 - Protocol hardening changes, gated by `protocolHardeningV1PatchTimestamp`; no effect until
