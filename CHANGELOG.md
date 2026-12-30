@@ -8,10 +8,11 @@ Shanghai fork support; ML-DSA signature verification precompiled contracts.
 
 ### Breaking Changes
 
-| Patch Name           | Description                                                                                                                                                                                                 |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| MlDsaPrecompilePatch | Enables the ML-DSA (FIPS 204) signature verification precompiled contracts at `0x1012`-`0x1014`.                                                                                                            |
-| ShanghaiForkPatch    | Enables Shanghai rules: EIP-3651 warm COINBASE, EIP-3855 PUSH0, EIP-3860 initcode metering and a 131072-byte initcode limit (2 × SKALE's 64 KiB code size), and an EIP-4895 `withdrawalsRoot` header field. |
+| Patch Name               | Description                                                                                                                                                                                                 |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MlDsaPrecompilePatch     | Enables the ML-DSA (FIPS 204) signature verification precompiled contracts at `0x1012`-`0x1014`.                                                                                                            |
+| ShanghaiForkPatch        | Enables Shanghai rules: EIP-3651 warm COINBASE, EIP-3855 PUSH0, EIP-3860 initcode metering and a 131072-byte initcode limit (2 × SKALE's 64 KiB code size), and an EIP-4895 `withdrawalsRoot` header field. |
+| ProtocolHardeningV1Patch | Enables protocol hardening changes.                                                                                                                                                                         |
 
 ### Added
 
@@ -31,6 +32,9 @@ Shanghai fork support; ML-DSA signature verification precompiled contracts.
 
 - Fix binary consensus stall on split votes at minimum quorum
   ([skalenetwork/skale-consensus#1069](https://github.com/skalenetwork/skale-consensus/pull/1069))
+- Protocol hardening changes, gated by `protocolHardeningV1PatchTimestamp`; no effect until
+  that timestamp is reached
+  ([skalenetwork/internal-support#1531](https://github.com/skalenetwork/internal-support/issues/1531))
 
 ## [5.3.1] - 2026-10-12 (beta)
 

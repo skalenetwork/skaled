@@ -66,6 +66,8 @@ SchainPatchEnum getEnumForPatchName( const std::string& _patchName ) {
         return SchainPatchEnum::MlDsaPrecompilePatch;
     else if ( _patchName == "ShanghaiForkPatch" )
         return SchainPatchEnum::ShanghaiForkPatch;
+    else if ( _patchName == "ProtocolHardeningV1Patch" )
+        return SchainPatchEnum::ProtocolHardeningV1Patch;
 #ifdef BITE
     else if ( _patchName == "BITE2Patch" || _patchName == "Bite2Patch" )
         return SchainPatchEnum::Bite2Patch;
@@ -136,6 +138,8 @@ std::string getPatchNameForEnum( SchainPatchEnum _enumValue ) {
         return "MlDsaPrecompilePatch";
     case SchainPatchEnum::ShanghaiForkPatch:
         return "ShanghaiForkPatch";
+    case SchainPatchEnum::ProtocolHardeningV1Patch:
+        return "ProtocolHardeningV1Patch";
 #ifdef BITE
     case SchainPatchEnum::Bite2Patch:
         return "Bite2Patch";

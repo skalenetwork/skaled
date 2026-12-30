@@ -66,6 +66,11 @@ public:
     std::optional< std::vector< dev::h256 > > validateNextExpectedCTXsAndGetOrigins(
         std::vector< Transaction > const& _ctxs ) const;
 
+    /// Returns the origins of the longest prefix of _ctxs that matches the next expected
+    /// pending CTXs, in order. Empty if the first entry does not match.
+    std::vector< dev::h256 > getMatchingPrefixOrigins(
+        std::vector< Transaction > const& _ctxs ) const;
+
 private:
     std::shared_ptr< std::deque< Transaction > > m_current =
         std::make_shared< std::deque< Transaction > >();

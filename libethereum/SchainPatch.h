@@ -283,6 +283,17 @@ DEFINE_SIMPLE_PATCH( MlDsaPrecompilePatch );
  */
 DEFINE_EVM_PATCH( ShanghaiForkPatch );
 
+/*
+ * Purpose: shared activation timestamp for protocol hardening changes.
+ * - FileStorage precompiled contracts: stricter path validation.
+ * - BITE: encryptTE creates version 1 ciphertexts, and they are accepted in BITE transactions and
+ *   submitCTX. Version 0 stays accepted, contracts can store ciphertexts created before.
+ * - Forwarded to consensus as protocolHardeningV1PatchTimestamp.
+ * skaled compares it with the latest committed block timestamp, consensus with the
+ * timestamp of the block being processed, so the two sides can switch one block apart.
+ */
+DEFINE_SIMPLE_PATCH( ProtocolHardeningV1Patch );
+
 #ifdef FAIR
 DEFINE_SIMPLE_PATCH( DisableSelfDestructPatch );
 #endif

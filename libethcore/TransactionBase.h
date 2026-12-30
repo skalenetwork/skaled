@@ -251,7 +251,8 @@ public:
 
     bool isBite() const { return m_isBITETxn; }
 
-    void checkAndValidateBITETransaction( uint64_t _epochId ) const;
+    void checkAndValidateBITETransaction(
+        uint64_t _epochId, bool _acceptEncryptionV1 = false ) const;
 
     bool isCTX() const { return m_isCTX; }
 

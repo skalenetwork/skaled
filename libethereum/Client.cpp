@@ -364,7 +364,10 @@ void Client::init( WithExisting _forceAction, u256 _networkId ) {
 #endif
 
 #ifdef BITE
-    if ( SingleStateCommitPerBlockPatch::isEnabledInWorkingBlock() )
+    // the pending CTXs are saved with every block once Bite2Patch is on
+    // (BlockChain::insertBlockAndExtras), so they are loaded back under the same condition
+    if ( Bite2Patch::isEnabledInWorkingBlock() ||
+         SingleStateCommitPerBlockPatch::isEnabledInWorkingBlock() )
         m_tq.setBITE2QueueOnInit( bc().pendingCTXsList() );
 #endif
 
@@ -1234,7 +1237,8 @@ h256 Client::importTransaction( Transaction const& _t, TransactionBroadcast _txO
     // invalid BITE transactions should not be added to txn queue
     // only validate in production setup
     if ( dev::bite::isCiphertextValidationEnabled )
-        _t.checkAndValidateBITETransaction( historicGroupIndex );
+        _t.checkAndValidateBITETransaction( historicGroupIndex,
+            ProtocolHardeningV1Patch::isEnabledWhen( bc().info().timestamp() ) );
 
     if ( Bite2Patch::isEnabledInWorkingBlock() && _t.isCTX() ) {
         // someone tried to submit CTX through regular transaction flow
