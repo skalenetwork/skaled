@@ -789,11 +789,12 @@ Address TransactionBase::decryptedTo() const {
     return *m_decryptedTo;
 }
 
-void TransactionBase::checkAndValidateBITETransaction( uint64_t _currentEpochId ) const {
+void TransactionBase::checkAndValidateBITETransaction(
+    uint64_t _currentEpochId, bool _acceptEncryptionV1 ) const {
     if ( !isBite() )
         return;
 
-    dev::bite::BITEVerificationData verificationData{ _currentEpochId, {} };
+    dev::bite::BITEVerificationData verificationData{ _currentEpochId, {}, _acceptEncryptionV1 };
     dev::bite::validateBITECiphertext( m_data, verificationData );
 }
 

@@ -2144,7 +2144,7 @@ BOOST_AUTO_TEST_CASE( submitCTX_validateBITECiphertext_Success ) {
     libBLS::TEPublicKey publicKey = libBLS::TEPublicKey::random();
 
     dev::bytes messageBytes(32, 'a');
-    libBLS::EncryptMetaData metadata;
+    libBLS::EncryptMetaData metadata( libBLS::EncryptionVersion::V0 );
     metadata.associatedDataTE = destination.asBytes();
     auto encryptedMessage = libBLS::ThresholdEncryption::encrypt( messageBytes, publicKey, metadata );
     uint64_t epochId = g_skaleHost->client().getCurrentEpochId();
@@ -2285,7 +2285,7 @@ BOOST_AUTO_TEST_CASE( submitCTX_validateBITECiphertext_Failure ) {
     libBLS::TEPublicKey publicKey = libBLS::TEPublicKey::random();
 
     dev::bytes messageBytes(32, 'a');
-    libBLS::EncryptMetaData metadata;
+    libBLS::EncryptMetaData metadata( libBLS::EncryptionVersion::V0 );
     // metadata.associatedDataTE is empty by default
 
     auto encryptedMessage = libBLS::ThresholdEncryption::encrypt( messageBytes, publicKey, metadata );
@@ -2349,6 +2349,50 @@ BOOST_AUTO_TEST_CASE( submitCTX_validateBITECiphertext_Failure ) {
 
     BOOST_REQUIRE( !res.first );
     BOOST_REQUIRE_EQUAL( dev::fromBigEndian< dev::u256 >( res.second ), dev::bite::SubmitCTXStatus::ABI_TO_RLP_CONVERSION_FAILED );
+
+    // Version 1 is accepted only once ProtocolHardeningV1Patch is enabled for the latest block (its
+    // timestamp is 1 in this config), version 0 always
+    for ( auto version : { libBLS::EncryptionVersion::V0, libBLS::EncryptionVersion::V1 } ) {
+        libBLS::EncryptMetaData versionedMetadata( version );
+        versionedMetadata.associatedDataTE = destination.asBytes();
+        encryptedMessage =
+            libBLS::ThresholdEncryption::encrypt( messageBytes, publicKey, versionedMetadata );
+
+        RLPStream versionedPayloadRlp( 2 );
+        versionedPayloadRlp << epochId << encryptedMessage.toBytes();
+        bytes versionedCiphertext = versionedPayloadRlp.out();
+
+        encArr.clear();
+        encArr += toBigEndian( u256( 1 ) );                           // length
+        encArr += toBigEndian( u256( 32 ) );                          // offset elem0
+        encArr += toBigEndian( u256( versionedCiphertext.size() ) );  // length elem0
+        encArr += pad32( versionedCiphertext );                       // data elem0 padded
+
+        txnData.clear();
+        txnData += toBigEndian( u256( 64 ) );
+        txnData += toBigEndian( u256( 64 + encArr.size() ) );
+        txnData += encArr;
+        txnData += plainArr;
+
+        input.clear();
+        input += toBigEndian( u256( 1000000 ) );
+        input += toBigEndian( u256( 64 ) );  // offset to txnData
+        input += toBigEndian( u256( txnData.size() ) );
+        input += txnData;
+
+        for ( int64_t latestBlockTimestamp : { 0, 1 } ) {
+            PrecompiledCallContext versionedCtx = { 2, latestBlockTimestamp, u256( 0 ),
+                dev::h256::random(), destination, true };
+            res = exec( bytesConstRef( input.data(), input.size() ), versionedCtx );
+
+            bool isAccepted = version == libBLS::EncryptionVersion::V0 ||
+                              ProtocolHardeningV1Patch::isEnabledWhen( latestBlockTimestamp );
+            dev::u256 status = dev::fromBigEndian< dev::u256 >( res.second );
+            BOOST_REQUIRE_EQUAL(
+                status != dev::u256( dev::bite::SubmitCTXStatus::ABI_TO_RLP_CONVERSION_FAILED ),
+                isAccepted );
+        }
+    }
 }
 
 #endif

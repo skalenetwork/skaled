@@ -1097,7 +1097,8 @@ ETH_REGISTER_PRECOMPILED( submitCTX )( bytesConstRef _in, const PrecompiledCallC
                                                  _ctx.latestBlockTimestamp ) :
                                              g_skaleHost->client().getCurrentEpochId();
         try {
-            dev::bite::BITEVerificationData verificationData{ epochId, destination.asBytes() };
+            dev::bite::BITEVerificationData verificationData{ epochId, destination.asBytes(),
+                ProtocolHardeningV1Patch::isEnabledWhen( _ctx.latestBlockTimestamp ) };
             auto [rlpData, count] = abiEncodedArraysToRlp( txnData, verificationData );
             rlpEncodedData = std::move( rlpData );
             encryptedArgsCount = count;
@@ -1259,7 +1260,8 @@ ETH_REGISTER_PRECOMPILED( getRandomWalletAndSignatureForCTX )
         dev::bytes rlpEncodedData;
         size_t encryptedArgsCount = 0;
         try {
-            dev::bite::BITEVerificationData verificationData{ 0, destination.asBytes() };
+            dev::bite::BITEVerificationData verificationData{ 0, destination.asBytes(),
+                ProtocolHardeningV1Patch::isEnabledWhen( _ctx.latestBlockTimestamp ) };
             auto [rlpData, count] = abiEncodedArraysToRlp( data, verificationData );
             rlpEncodedData = std::move( rlpData );
             encryptedArgsCount = count;
@@ -1443,15 +1445,18 @@ ETH_REGISTER_PRECOMPILED( encryptTE )
         // Use caller's address as the associated data for TE
         auto scAddressBytes = _ctx.from.asBytes();
 
-        // Build EncryptMetaData with seed and SC address as TE AAD
-        libBLS::EncryptMetaData metaData;
-        metaData.seed = libBLS::Seed256{ seedArray };
+        // Build EncryptMetaData with SC address as TE AAD. The version defines the output bytes, so
+        // all nodes have to switch at the same block
+        libBLS::EncryptMetaData metaData(
+            ProtocolHardeningV1Patch::isEnabledWhen( _ctx.latestBlockTimestamp ) ?
+                libBLS::EncryptionVersion::V1 :
+                libBLS::EncryptionVersion::V0 );
         metaData.associatedDataTE =
             std::vector< uint8_t >( scAddressBytes.begin(), scAddressBytes.end() );
 
-        // encrypt using threshold encryption
-        libBLS::Ciphertext ciphertext =
-            libBLS::ThresholdEncryption::encrypt( dataToEncrypt, publicKeys, metaData );
+        // encrypt using threshold encryption; the seed makes the result the same on all nodes
+        libBLS::Ciphertext ciphertext = libBLS::ThresholdEncryption::encryptDeterministic(
+            dataToEncrypt, publicKeys, libBLS::Seed256{ seedArray }, metaData );
 
         // Return: RLP List [epochId, ciphertext]
         uint64_t epochId = g_skaleHost->client().getCurrentEpochId();

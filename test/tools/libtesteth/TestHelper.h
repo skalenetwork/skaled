@@ -166,7 +166,8 @@ void doRlpTests( json_spirit::mValue const& _input );
 
     // Compute deterministic ciphertext for given blockRandom and counter
     bytes buildDeterministicCiphertext( u256 blockRandom, uint64_t counter, 
-        std::vector< libBLS::TEPublicKey > const& publicKeys, bytes const& dataToEncrypt );
+        std::vector< libBLS::TEPublicKey > const& publicKeys, bytes const& dataToEncrypt,
+        libBLS::EncryptionVersion version = libBLS::EncryptionVersion::V0 );
 
 
 

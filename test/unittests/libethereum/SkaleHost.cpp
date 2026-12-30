@@ -2751,6 +2751,45 @@ BOOST_AUTO_TEST_CASE( encryptionRandom_resets_on_commit ) {
     BOOST_REQUIRE( block2Counter0 != block1Counter1 );
 }
 
+// encryptTE switches to encryption version 1 with ProtocolHardeningV1Patch, by the timestamp of the
+// latest block, and keeps the version 0 output before it
+BOOST_AUTO_TEST_CASE( encryptTE_encryptionVersion ) {
+    SkaleHostFixture fixture( std::map< std::string, std::string >(
+        { { "protocolHardeningV1PatchTimestamp", "10" } } ) );
+
+    auto keys = generateKeys( 1, 1 );
+    fixture.setBlsPublicKey(
+        keys.commonPublic.getPublicKeyRaw().toStringArray( libBLS::Base::DEC ) );
+
+    bytes dataToEncrypt( 32, 0x11 );
+    bytes input = toBigEndian( u256( 32 ) ) + toBigEndian( u256( dataToEncrypt.size() ) );
+    input += dataToEncrypt;
+
+    PrecompiledExecutor exec = PrecompiledRegistrar::executor( "encryptTE" );
+    bool isFromTx = true;
+
+    for ( int64_t latestBlockTimestamp : { 9, 10 } ) {
+        fixture.skaleHost->resetEncryptionStateForBlock( 1 );
+        auto res = exec( bytesConstRef( input.data(), input.size() ),
+            PrecompiledCallContext(
+                1, latestBlockTimestamp, 0, dev::h256::random(), dev::Address(), !isFromTx ) );
+        BOOST_REQUIRE( res.first );
+
+        bool isEnabled = ProtocolHardeningV1Patch::isEnabledWhen( latestBlockTimestamp );
+        BOOST_REQUIRE_EQUAL( isEnabled, latestBlockTimestamp == 10 );
+
+        bytes ciphertext = test::parseEpochedCiphertextBytes(
+            res.second, fixture.client->getCurrentEpochId() );
+        bytes expected = test::buildDeterministicCiphertext(
+            fixture.skaleHost->getReencryptionBlockRandom( 1, isFromTx ), 0, { keys.commonPublic },
+            dataToEncrypt,
+            isEnabled ? libBLS::EncryptionVersion::V1 : libBLS::EncryptionVersion::V0 );
+        BOOST_REQUIRE( ciphertext == expected );
+        // header byte: version in the upper 6 bits, number of keys in the lower 2
+        BOOST_REQUIRE_EQUAL( unsigned( ciphertext.at( 0 ) ), isEnabled ? 5u : 1u );
+    }
+}
+
 BOOST_AUTO_TEST_CASE( encryptTE_success ) {
     SkaleHostFixture fixture;
 
@@ -2826,9 +2865,9 @@ BOOST_AUTO_TEST_CASE( encryptTE_success ) {
         ciphertext.getTargetKey(), keys.secretKeys[0] );
     // 2. Add to decrypt set
     libBLS::TEDecryptSet decryptSet( 1, 1 );  // t=1, n=1
-    decryptSet.addDecryptShare( share );
+    decryptSet.addValidatedDecryptShare( share );
     // 3. Combine shares → AES key
-    libBLS::AES256Key aesKey = libBLS::ThresholdEncryption::combineShares( 
+    libBLS::AES256Key aesKey = libBLS::ThresholdEncryption::combineValidatedShares( 
         ciphertext.getTargetKey(), decryptSet );
     // 4. Decrypt using AES key
     std::vector< uint8_t > decryptedMessage = 
@@ -3037,8 +3076,8 @@ BOOST_AUTO_TEST_CASE( encryptTE_rotation_soon ) {
         libBLS::TEDecryptionShare share = libBLS::ThresholdEncryption::partialDecrypt(
             ctCopy.getTargetKey(), keys0.secretKeys[0] );
         libBLS::TEDecryptSet decryptSet( 1, 1 );
-        decryptSet.addDecryptShare( share );
-        libBLS::AES256Key aesKey = libBLS::ThresholdEncryption::combineShares( 
+        decryptSet.addValidatedDecryptShare( share );
+        libBLS::AES256Key aesKey = libBLS::ThresholdEncryption::combineValidatedShares( 
             ctCopy.getTargetKey(), decryptSet );
         std::vector< uint8_t > decryptedMessage = 
             libBLS::ThresholdEncryption::decrypt( ctCopy, aesKey );
@@ -3057,8 +3096,8 @@ BOOST_AUTO_TEST_CASE( encryptTE_rotation_soon ) {
         libBLS::TEDecryptionShare share = libBLS::ThresholdEncryption::partialDecrypt(
             ctCopy.getTargetKey(), keys1.secretKeys[0] );
         libBLS::TEDecryptSet decryptSet( 1, 1 );
-        decryptSet.addDecryptShare( share );
-        libBLS::AES256Key aesKey = libBLS::ThresholdEncryption::combineShares( 
+        decryptSet.addValidatedDecryptShare( share );
+        libBLS::AES256Key aesKey = libBLS::ThresholdEncryption::combineValidatedShares( 
             ctCopy.getTargetKey(), decryptSet );
         std::vector< uint8_t > decryptedMessage = 
             libBLS::ThresholdEncryption::decrypt( ctCopy, aesKey );
@@ -3568,7 +3607,8 @@ BOOST_AUTO_TEST_CASE( biteTransactions ) {
 
     auto messageToEncrypt = libBLS::ThresholdUtils::hexCStringToBytes( dataToEncrypt.c_str() );
     auto publicKey = libBLS::TEPublicKey::random();
-    auto ciphertext = libBLS::ThresholdEncryption::encrypt( messageToEncrypt, publicKey );
+    auto ciphertext = libBLS::ThresholdEncryption::encrypt(
+        messageToEncrypt, publicKey, libBLS::EncryptMetaData( libBLS::EncryptionVersion::V0 ) );
 
     json["data"] =
         std::string( "0x" ) + libBLS::ThresholdUtils::bytesToHexString( ciphertext.toBytes() );
